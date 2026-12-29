@@ -13,6 +13,7 @@ import { NewDocumentModal } from "@/components/NewDocumentModal";
 import { ProtectPdfModal } from "@/components/ProtectPdfModal";
 import { WordSheetEditor } from "@/components/WordSheetEditor";
 import { SlidesEditor, type SlideItem } from "@/components/SlidesEditor";
+import { ConverterModal } from "@/components/ConverterModal";
 import { UpdatePrompt } from "@/components/UpdatePrompt";
 import { CropModal } from "@/components/CropModal";
 import { ComparePdfModal } from "@/components/ComparePdfModal";
@@ -190,6 +191,7 @@ export function EditorWorkspace() {
   const [ocrResultText, setOcrResultText] = useState<string | null>(null);
   const [findReplaceOpen, setFindReplaceOpen] = useState(false);
   const [stampOpen, setStampOpen] = useState(false);
+  const [converterOpen, setConverterOpen] = useState(false);
 
   const [savedSignatures, setSavedSignatures] = useState<SavedSignature[]>([]);
   const [pendingSignature, setPendingSignature] = useState<SavedSignature | null>(null);
@@ -1238,6 +1240,7 @@ export function EditorWorkspace() {
             onNewSlides={() =>
               setStandaloneSlides({ title: "Presentación nueva" })
             }
+            onOpenConverter={() => setConverterOpen(true)}
             onQuickAction={handleQuickAction}
             onOpenRecent={(doc) => void handleOpenRecent(doc)}
             onRemoveRecent={(id) => void handleRemoveRecent(id)}
@@ -1515,6 +1518,15 @@ export function EditorWorkspace() {
         open={stampOpen}
         onClose={() => setStampOpen(false)}
         onPickStamp={handlePickStamp}
+      />
+
+      <ConverterModal
+        open={converterOpen}
+        onClose={() => setConverterOpen(false)}
+        onOpenConvertedFile={(file) => {
+          setConverterOpen(false);
+          void openPdfFile(file);
+        }}
       />
 
       <UpdatePrompt />

@@ -31,6 +31,11 @@ import {
   Underline,
   Undo2,
   X,
+  Subscript,
+  Superscript,
+  Minus,
+  Link2,
+  CalendarDays,
 } from "lucide-react";
 import {
   MARGIN_PRESETS,
@@ -128,6 +133,7 @@ export function WordSheetEditor({
   const [tplOpen, setTplOpen] = useState(false);
   const [coverOpen, setCoverOpen] = useState(false);
   const [outlineOpen, setOutlineOpen] = useState(false);
+  const [ribbonTab, setRibbonTab] = useState<"inicio" | "insertar" | "referencias" | "revisar">("inicio");
 
   const [pageCount, setPageCount] = useState(1);
   const [currentPage, setCurrentPage] = useState(1);
@@ -589,75 +595,175 @@ export function WordSheetEditor({
         </div>
       </header>
 
-      {/* Calm, clean formatting ribbon */}
-      <div className="word-editor-chrome shrink-0 border-b border-outline-variant/80 bg-surface-container-low px-3 py-1.5 flex flex-wrap items-center justify-center gap-1 z-20">
-        {/* Undo / Redo */}
-        <IconBtn title="Deshacer" onClick={() => exec("undo")}><Undo2 className="h-3.5 w-3.5" /></IconBtn>
-        <IconBtn title="Rehacer" onClick={() => exec("redo")}><Redo2 className="h-3.5 w-3.5" /></IconBtn>
-        <Sep />
-
-        {/* Heading style */}
-        <select
-          defaultValue="p"
-          onChange={(e) => exec("formatBlock", e.target.value)}
-          aria-label="Estilo de párrafo"
-          className="h-7 rounded-md border border-outline-variant bg-surface-container-lowest px-2 text-xs text-on-surface focus:outline-none focus:ring-1 focus:ring-primary"
-        >
-          <option value="p">Normal</option>
-          <option value="h1">Título 1</option>
-          <option value="h2">Título 2</option>
-          <option value="h3">Título 3</option>
-        </select>
-
-        {/* Font */}
-        <select
-          value={fontName}
-          onChange={(e) => {
-            setFontName(e.target.value);
-            exec("fontName", e.target.value);
-          }}
-          aria-label="Fuente"
-          className="h-7 rounded-md border border-outline-variant bg-surface-container-lowest px-2 text-xs text-on-surface focus:outline-none focus:ring-1 focus:ring-primary max-w-[132px]"
-        >
-          {FONT_FAMILIES.map((f) => (
-            <option key={f} value={f}>{f}</option>
+      {/* Microsoft Word-style compact tabbed Ribbon */}
+      <div className="word-editor-chrome shrink-0 border-b border-outline-variant/80 bg-surface-container-low z-20">
+        {/* Ribbon tabs row */}
+        <div className="flex items-center justify-center gap-1 px-3 pt-1 border-b border-outline-variant/50">
+          {(
+            [
+              ["inicio", "Inicio"],
+              ["insertar", "Insertar"],
+              ["referencias", "Referencias"],
+              ["revisar", "Revisar"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setRibbonTab(id)}
+              className={`motion-state px-3 py-1 text-xs font-medium rounded-t-md border-b-2 cursor-pointer ${
+                ribbonTab === id
+                  ? "border-primary text-primary bg-surface-container-lowest/70"
+                  : "border-transparent text-on-surface-variant hover:text-on-surface"
+              }`}
+            >
+              {label}
+            </button>
           ))}
-        </select>
+        </div>
 
-        <Sep />
-        <IconBtn title="Negrita (Ctrl+B)" onClick={() => exec("bold")}><Bold className="h-3.5 w-3.5" /></IconBtn>
-        <IconBtn title="Cursiva (Ctrl+I)" onClick={() => exec("italic")}><Italic className="h-3.5 w-3.5" /></IconBtn>
-        <IconBtn title="Subrayado (Ctrl+U)" onClick={() => exec("underline")}><Underline className="h-3.5 w-3.5" /></IconBtn>
-        <IconBtn title="Tachado" onClick={() => exec("strikeThrough")}><Strikethrough className="h-3.5 w-3.5" /></IconBtn>
-        <IconBtn title="Resaltar amarillo" onClick={() => exec("hiliteColor", "#FEF08A")}><Highlighter className="h-3.5 w-3.5" /></IconBtn>
-        <Sep />
-        <IconBtn title="Izquierda" onClick={() => exec("justifyLeft")}><AlignLeft className="h-3.5 w-3.5" /></IconBtn>
-        <IconBtn title="Centrar" onClick={() => exec("justifyCenter")}><AlignCenter className="h-3.5 w-3.5" /></IconBtn>
-        <IconBtn title="Derecha" onClick={() => exec("justifyRight")}><AlignRight className="h-3.5 w-3.5" /></IconBtn>
-        <IconBtn title="Justificar" onClick={() => exec("justifyFull")}><AlignJustify className="h-3.5 w-3.5" /></IconBtn>
-        <Sep />
-        <IconBtn title="Lista con viñetas" onClick={() => exec("insertUnorderedList")}><List className="h-3.5 w-3.5" /></IconBtn>
-        <IconBtn title="Lista numerada" onClick={() => exec("insertOrderedList")}><ListOrdered className="h-3.5 w-3.5" /></IconBtn>
-        <IconBtn title="Insertar tabla 3×3" onClick={handleInsertTable}><Table className="h-3.5 w-3.5" /></IconBtn>
-        <IconBtn title="Insertar imagen" onClick={() => fileInputRef.current?.click()}><ImagePlus className="h-3.5 w-3.5" /></IconBtn>
-        <IconBtn title="Salto de página (Ctrl+Enter)" onClick={handleInsertPageBreak}><Scissors className="h-3.5 w-3.5" /></IconBtn>
-        <input ref={fileInputRef} type="file" accept="image/*" onChange={handleInsertImage} className="hidden" />
+        {/* Active Ribbon commands row */}
+        <div className="px-3 py-1.5 flex flex-wrap items-center justify-center gap-1">
+          {ribbonTab === "inicio" && (
+            <>
+              <IconBtn title="Deshacer" onClick={() => exec("undo")}><Undo2 className="h-3.5 w-3.5" /></IconBtn>
+              <IconBtn title="Rehacer" onClick={() => exec("redo")}><Redo2 className="h-3.5 w-3.5" /></IconBtn>
+              <Sep />
+              <select
+                defaultValue="p"
+                onChange={(e) => exec("formatBlock", e.target.value)}
+                aria-label="Estilo de párrafo"
+                className="h-7 rounded-md border border-outline-variant bg-surface-container-lowest px-2 text-xs text-on-surface focus:outline-none focus:ring-1 focus:ring-primary"
+              >
+                <option value="p">Normal</option>
+                <option value="h1">Título 1</option>
+                <option value="h2">Título 2</option>
+                <option value="h3">Título 3</option>
+              </select>
+              <select
+                value={fontName}
+                onChange={(e) => {
+                  setFontName(e.target.value);
+                  exec("fontName", e.target.value);
+                }}
+                aria-label="Fuente"
+                className="h-7 rounded-md border border-outline-variant bg-surface-container-lowest px-2 text-xs text-on-surface focus:outline-none focus:ring-1 focus:ring-primary max-w-[132px]"
+              >
+                {FONT_FAMILIES.map((f) => (
+                  <option key={f} value={f}>{f}</option>
+                ))}
+              </select>
+              <Sep />
+              <IconBtn title="Negrita (Ctrl+B)" onClick={() => exec("bold")}><Bold className="h-3.5 w-3.5" /></IconBtn>
+              <IconBtn title="Cursiva (Ctrl+I)" onClick={() => exec("italic")}><Italic className="h-3.5 w-3.5" /></IconBtn>
+              <IconBtn title="Subrayado (Ctrl+U)" onClick={() => exec("underline")}><Underline className="h-3.5 w-3.5" /></IconBtn>
+              <IconBtn title="Tachado" onClick={() => exec("strikeThrough")}><Strikethrough className="h-3.5 w-3.5" /></IconBtn>
+              <IconBtn title="Subíndice" onClick={() => exec("subscript")}><Subscript className="h-3.5 w-3.5" /></IconBtn>
+              <IconBtn title="Superíndice" onClick={() => exec("superscript")}><Superscript className="h-3.5 w-3.5" /></IconBtn>
+              <IconBtn title="Resaltar amarillo" onClick={() => exec("hiliteColor", "#FEF08A")}><Highlighter className="h-3.5 w-3.5" /></IconBtn>
+              <Sep />
+              <IconBtn title="Izquierda" onClick={() => exec("justifyLeft")}><AlignLeft className="h-3.5 w-3.5" /></IconBtn>
+              <IconBtn title="Centrar" onClick={() => exec("justifyCenter")}><AlignCenter className="h-3.5 w-3.5" /></IconBtn>
+              <IconBtn title="Derecha" onClick={() => exec("justifyRight")}><AlignRight className="h-3.5 w-3.5" /></IconBtn>
+              <IconBtn title="Justificar" onClick={() => exec("justifyFull")}><AlignJustify className="h-3.5 w-3.5" /></IconBtn>
+              <Sep />
+              <IconBtn title="Lista con viñetas" onClick={() => exec("insertUnorderedList")}><List className="h-3.5 w-3.5" /></IconBtn>
+              <IconBtn title="Lista numerada" onClick={() => exec("insertOrderedList")}><ListOrdered className="h-3.5 w-3.5" /></IconBtn>
+            </>
+          )}
 
-        <Sep />
-        {/* TOC button */}
-        <button
-          type="button"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={handleInsertToc}
-          title="Generar Tabla de contenido con páginas reales"
-          className="motion-state inline-flex h-7 items-center gap-1 rounded-md border border-transparent px-2 text-xs font-medium text-on-surface hover:bg-surface-container cursor-pointer"
-        >
-          <ListTree className="h-3.5 w-3.5 text-primary" />
-          <span className="hidden md:inline">Índice</span>
-        </button>
+          {ribbonTab === "insertar" && (
+            <>
+              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={handleInsertTable} className="motion-state inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-on-surface hover:bg-surface-container cursor-pointer">
+                <Table className="h-3.5 w-3.5 text-primary" />Tabla 3×3
+              </button>
+              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => fileInputRef.current?.click()} className="motion-state inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-on-surface hover:bg-surface-container cursor-pointer">
+                <ImagePlus className="h-3.5 w-3.5 text-primary" />Imagen
+              </button>
+              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={handleInsertPageBreak} className="motion-state inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-on-surface hover:bg-surface-container cursor-pointer">
+                <Scissors className="h-3.5 w-3.5 text-primary" />Salto de página
+              </button>
+              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => setCoverOpen(true)} className="motion-state inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-on-surface hover:bg-surface-container cursor-pointer">
+                <BookMarked className="h-3.5 w-3.5 text-primary" />Portada académica
+              </button>
+              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => exec("insertHorizontalRule")} className="motion-state inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-on-surface hover:bg-surface-container cursor-pointer">
+                <Minus className="h-3.5 w-3.5 text-primary" />Línea divisoria
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  const url = window.prompt("Pega el enlace (https://…):");
+                  if (url) exec("createLink", url);
+                }}
+                className="motion-state inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-on-surface hover:bg-surface-container cursor-pointer"
+              >
+                <Link2 className="h-3.5 w-3.5 text-primary" />Enlace
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() =>
+                  exec(
+                    "insertText",
+                    new Date().toLocaleDateString("es", {
+                      day: "numeric",
+                      month: "long",
+                      year: "numeric",
+                    })
+                  )
+                }
+                className="motion-state inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-on-surface hover:bg-surface-container cursor-pointer"
+              >
+                <CalendarDays className="h-3.5 w-3.5 text-primary" />Fecha
+              </button>
+            </>
+          )}
 
-        {/* Templates dropdown */}
-        <div ref={tplMenuRef} className="relative">
+          {ribbonTab === "referencias" && (
+            <>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handleInsertToc}
+                className="motion-state inline-flex h-7 items-center gap-1 rounded-md border border-outline-variant bg-surface-container-lowest px-2.5 text-xs font-medium text-on-surface hover:border-primary cursor-pointer"
+              >
+                <ListTree className="h-3.5 w-3.5 text-primary" />Generar Tabla de contenido
+              </button>
+              <button
+                type="button"
+                onClick={() => setOutlineOpen((v) => !v)}
+                className="motion-state inline-flex h-7 items-center gap-1 rounded-md border border-outline-variant bg-surface-container-lowest px-2.5 text-xs font-medium text-on-surface hover:border-primary cursor-pointer"
+              >
+                <PanelLeft className="h-3.5 w-3.5 text-primary" />{outlineOpen ? "Ocultar esquema" : "Mostrar esquema"}
+              </button>
+              <button
+                type="button"
+                onClick={handleApplyApa7}
+                className="motion-state inline-flex h-7 items-center gap-1 rounded-md bg-secondary-container px-2.5 text-xs font-medium text-primary hover:opacity-90 cursor-pointer"
+              >
+                Formato APA 7
+              </button>
+            </>
+          )}
+
+          {ribbonTab === "revisar" && (
+            <div className="flex flex-wrap items-center gap-3 text-xs text-on-surface-variant">
+              <span className="inline-flex items-center gap-1.5">
+                <Check className="h-3.5 w-3.5 text-[#1B7A4B]" />
+                Corrector ortográfico activo
+              </span>
+              <Sep />
+              <span className="font-mono tabular-nums">{pageCount} {pageCount === 1 ? "página" : "páginas"}</span>
+              <span className="font-mono tabular-nums">{wordCount.toLocaleString("es")} palabras</span>
+              <span className="font-mono tabular-nums">{charCount.toLocaleString("es")} caracteres</span>
+            </div>
+          )}
+
+          <input ref={fileInputRef} type="file" accept="image/*" onChange={handleInsertImage} className="hidden" />
+          <Sep />
+          {/* Always-accessible Templates & Page Setup */}
+          <div ref={tplMenuRef} className="relative">
           <button
             type="button"
             onClick={() => setTplOpen((v) => !v)}
@@ -841,6 +947,7 @@ export function WordSheetEditor({
               </div>
             </div>
           )}
+        </div>
         </div>
       </div>
 

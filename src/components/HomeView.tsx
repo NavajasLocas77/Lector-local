@@ -21,6 +21,7 @@ interface HomeViewProps {
   onTriggerOpen: () => void;
   onNewDocument?: () => void;
   onNewSlides?: () => void;
+  onOpenConverter?: () => void;
   onQuickAction: (action: "merge" | "compress" | "sign") => void;
   onOpenRecent: (doc: RecentDocument) => void;
   onRemoveRecent?: (id: string) => void;
@@ -65,6 +66,7 @@ export function HomeView({
   onTriggerOpen,
   onNewDocument,
   onNewSlides,
+  onOpenConverter,
   onQuickAction,
   onOpenRecent,
   onRemoveRecent,
@@ -147,7 +149,7 @@ export function HomeView({
             title="Buscar nuevas versiones en GitHub Releases"
             className="motion-state hidden sm:inline-flex items-center gap-1 rounded-md px-2 py-1 font-mono text-[11px] tabular-nums text-on-surface-variant hover:bg-surface-container hover:text-primary cursor-pointer"
           >
-            v0.4.1 · Buscar actualizaciones
+            v0.5.0 · Buscar actualizaciones
           </button>
           <div
             className="inline-flex items-center gap-1.5 text-xs text-on-surface-variant whitespace-nowrap shrink-0"
@@ -213,6 +215,17 @@ export function HomeView({
               >
                 <Presentation className="h-4 w-4 text-primary" aria-hidden="true" />
                 <span>Diapositivas</span>
+              </button>
+            )}
+
+            {onOpenConverter && (
+              <button
+                type="button"
+                onClick={onOpenConverter}
+                className="motion-state inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-primary/35 bg-secondary-container/40 px-3.5 text-[13px] font-medium text-primary hover:bg-secondary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 cursor-pointer"
+              >
+                <FileUp className="h-4 w-4" aria-hidden="true" />
+                <span>Convertidor</span>
               </button>
             )}
 
