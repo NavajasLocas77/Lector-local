@@ -9,6 +9,7 @@ import {
   GitMerge,
   Minimize2,
   PenTool,
+  Presentation,
   X,
 } from "lucide-react";
 import { formatBytes, type RecentDocument } from "@/lib/types";
@@ -19,6 +20,7 @@ interface HomeViewProps {
   onOpenFile: (file: File) => void;
   onTriggerOpen: () => void;
   onNewDocument?: () => void;
+  onNewSlides?: () => void;
   onQuickAction: (action: "merge" | "compress" | "sign") => void;
   onOpenRecent: (doc: RecentDocument) => void;
   onRemoveRecent?: (id: string) => void;
@@ -47,10 +49,13 @@ const SECONDARY_ACTIONS: {
   },
 ];
 
-function isPdfFile(file: File): boolean {
+function isSupportedFile(file: File): boolean {
+  const lower = file.name.toLowerCase();
   return (
     file.type === "application/pdf" ||
-    file.name.toLowerCase().endsWith(".pdf")
+    lower.endsWith(".pdf") ||
+    lower.endsWith(".docx") ||
+    lower.endsWith(".pptx")
   );
 }
 
@@ -59,6 +64,7 @@ export function HomeView({
   onOpenFile,
   onTriggerOpen,
   onNewDocument,
+  onNewSlides,
   onQuickAction,
   onOpenRecent,
   onRemoveRecent,
@@ -101,14 +107,14 @@ export function HomeView({
     const files = Array.from(e.dataTransfer.files ?? []);
     if (files.length === 0) return;
 
-    const pdfFile = files.find(isPdfFile);
-    if (!pdfFile) {
-      setDropError("El archivo soltado no parece ser un PDF válido.");
+    const matched = files.find(isSupportedFile);
+    if (!matched) {
+      setDropError("Suelta un archivo .pdf, .docx o .pptx válido.");
       return;
     }
 
     setDropError(null);
-    onOpenFile(pdfFile);
+    onOpenFile(matched);
   };
 
   const recentCountLabel =
@@ -138,10 +144,10 @@ export function HomeView({
           <button
             type="button"
             onClick={() => window.dispatchEvent(new Event(PREVIEW_UPDATE_EVENT))}
-            title="Ver aviso de actualizaciones (v0.2.0)"
+            title="Ver aviso de actualizaciones (v0.3.0)"
             className="motion-state hidden sm:inline-flex items-center gap-1 rounded-md px-2 py-1 font-mono text-[11px] tabular-nums text-on-surface-variant hover:bg-surface-container hover:text-primary cursor-pointer"
           >
-            v0.2.0 · Probar aviso
+            v0.3.0 · Probar aviso
           </button>
           <div
             className="inline-flex items-center gap-1.5 text-xs text-on-surface-variant whitespace-nowrap shrink-0"
@@ -173,8 +179,8 @@ export function HomeView({
               Tus documentos
             </h1>
             <p className="text-sm text-on-surface-variant max-w-xl">
-              Lee, anota y organiza archivos PDF directamente en tu equipo, sin
-              subir nada a la nube.
+              Lee, edita como Word, crea diapositivas y convierte archivos PDF,
+              DOCX y PPTX directamente en tu equipo.
             </p>
           </div>
 
@@ -185,7 +191,7 @@ export function HomeView({
               className="motion-state inline-flex h-9 items-center justify-center gap-2 rounded-md bg-primary px-4 text-[13px] font-medium text-on-primary hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low cursor-pointer"
             >
               <FolderOpen className="h-4 w-4" aria-hidden="true" />
-              <span>Abrir PDF</span>
+              <span>Abrir archivo</span>
             </button>
 
             {onNewDocument && (
@@ -195,7 +201,18 @@ export function HomeView({
                 className="motion-state inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-outline-variant bg-surface-container-lowest px-3.5 text-[13px] font-medium text-on-surface hover:border-primary hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 cursor-pointer"
               >
                 <FileText className="h-4 w-4 text-primary" aria-hidden="true" />
-                <span>Nuevo documento</span>
+                <span>Hoja Word</span>
+              </button>
+            )}
+
+            {onNewSlides && (
+              <button
+                type="button"
+                onClick={onNewSlides}
+                className="motion-state inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-outline-variant bg-surface-container-lowest px-3.5 text-[13px] font-medium text-on-surface hover:border-primary hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 cursor-pointer"
+              >
+                <Presentation className="h-4 w-4 text-primary" aria-hidden="true" />
+                <span>Diapositivas</span>
               </button>
             )}
 

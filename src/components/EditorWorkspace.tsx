@@ -11,7 +11,8 @@ import { SignModal } from "@/components/SignModal";
 import { WatermarkModal } from "@/components/WatermarkModal";
 import { NewDocumentModal } from "@/components/NewDocumentModal";
 import { ProtectPdfModal } from "@/components/ProtectPdfModal";
-import { WordModeView } from "@/components/WordModeView";
+import { WordSheetEditor } from "@/components/WordSheetEditor";
+import { SlidesEditor, type SlideItem } from "@/components/SlidesEditor";
 import { UpdatePrompt } from "@/components/UpdatePrompt";
 import { CropModal } from "@/components/CropModal";
 import { ComparePdfModal } from "@/components/ComparePdfModal";
@@ -61,9 +62,14 @@ import {
   protectPdfWithPassword,
 } from "@/lib/pdfCreator";
 import {
-  exportBlocksToDocx,
   extractPdfToBlocks,
 } from "@/lib/pdfToWord";
+import {
+  docxFileToHtml,
+  htmlToDocxBytes,
+  htmlToPdfBytes,
+  pptxFileToSlides,
+} from "@/lib/officeConverters";
 import { compressPdf } from "@/lib/pdfCompress";
 import {
   formatBytes,
@@ -158,8 +164,15 @@ export function EditorWorkspace() {
   const [protectOpen, setProtectOpen] = useState(false);
   const [isProtecting, setIsProtecting] = useState(false);
   const [viewMode, setViewMode] = useState<"pdf" | "word">("pdf");
-  const [wordBlocks, setWordBlocks] = useState<DocBlock[]>([]);
-  const [isExtractingWord, setIsExtractingWord] = useState(false);
+  const [standaloneWord, setStandaloneWord] = useState<{
+    title: string;
+    html: string;
+  } | null>(null);
+  const [standaloneSlides, setStandaloneSlides] = useState<{
+    title: string;
+    slides?: SlideItem[];
+  } | null>(null);
+  const [wordHtml, setWordHtml] = useState<string>("");
   const [isExportingWord, setIsExportingWord] = useState(false);
 
   const [cropOpen, setCropOpen] = useState(false);
@@ -456,13 +469,42 @@ export function EditorWorkspace() {
 
   const openPdfFile = useCallback(
     async (file: File) => {
-      if (
-        !file.name.toLowerCase().endsWith(".pdf") &&
-        file.type !== "application/pdf"
-      ) {
-        showToast("Selecciona un archivo PDF válido.");
+      const lower = file.name.toLowerCase();
+
+      // Open .docx straight into the unlimited Word sheet editor (Word -> PDF!)
+      if (lower.endsWith(".docx")) {
+        try {
+          const { title, html } = await docxFileToHtml(file);
+          setActiveDoc(null);
+          setStandaloneSlides(null);
+          setStandaloneWord({ title, html });
+          showToast(`"${file.name}" abierto en Hoja Word editable.`);
+        } catch {
+          showToast("No se pudo abrir este archivo .docx.");
+        }
         return;
       }
+
+      // Open .pptx straight into the Slides editor (PPTX -> PDF!)
+      if (lower.endsWith(".pptx")) {
+        try {
+          const { title, slides } = await pptxFileToSlides(file);
+          setActiveDoc(null);
+          setStandaloneWord(null);
+          setStandaloneSlides({ title, slides });
+          showToast(`"${file.name}" abierto en Presentaciones.`);
+        } catch {
+          showToast("No se pudo abrir este archivo .pptx.");
+        }
+        return;
+      }
+
+      if (!lower.endsWith(".pdf") && file.type !== "application/pdf") {
+        showToast("Selecciona un archivo .pdf, .docx o .pptx válido.");
+        return;
+      }
+      setStandaloneWord(null);
+      setStandaloneSlides(null);
       const buffer = await file.arrayBuffer();
       const docId = `${file.name}-${file.size}`;
       await loadPdfBytes(docId, file.name, new Uint8Array(buffer), 1, true, false);
@@ -1043,31 +1085,39 @@ export function EditorWorkspace() {
       setViewMode("pdf");
       return;
     }
-    setViewMode("word");
-    setIsExtractingWord(true);
     try {
       const blocks = await extractPdfToBlocks(pdfDocRef.current);
-      setWordBlocks(blocks);
+      const html = blocks
+        .map((b) => {
+          const esc = b.text
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;");
+          if (b.kind === "h1") return `<h1>${esc}</h1>`;
+          if (b.kind === "h2") return `<h2>${esc}</h2>`;
+          if (b.kind === "bullet") return `<ul><li>${esc}</li></ul>`;
+          return `<p>${esc}</p>`;
+        })
+        .join("");
+      setWordHtml(html);
+      setViewMode("word");
     } catch {
       showToast("No se pudo extraer el texto de este PDF.");
       setViewMode("pdf");
-    } finally {
-      setIsExtractingWord(false);
     }
   };
 
-  const handleExportWordDocx = async () => {
-    if (!activeDoc) return;
+  const handleExportHtmlDocx = async (title: string, html: string) => {
     setIsExportingWord(true);
     try {
-      const baseName = activeDoc.name.replace(/\.pdf$/i, "");
-      const docxBytes = await exportBlocksToDocx(baseName, wordBlocks);
+      const cleanName = title.replace(/\.(pdf|docx)$/i, "").trim() || "Documento";
+      const docxBytes = await htmlToDocxBytes(cleanName, html);
       downloadBytes(
         docxBytes,
-        `${baseName}.docx`,
+        `${cleanName}.docx`,
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
       );
-      showToast(`Archivo Word "${baseName}.docx" descargado.`);
+      showToast(`Archivo Word "${cleanName}.docx" descargado.`);
     } catch {
       showToast("No se pudo exportar a .docx.");
     } finally {
@@ -1075,17 +1125,19 @@ export function EditorWorkspace() {
     }
   };
 
-  const handleApplyWordToPdf = async () => {
-    if (!activeDoc) return;
+  const handleSaveHtmlAsPdf = async (title: string, html: string) => {
     setIsExportingWord(true);
     try {
-      const baseName = activeDoc.name.replace(/\.pdf$/i, "");
-      const pdfBytes = await createPdfFromBlocks(baseName, wordBlocks);
+      const base = title.replace(/\.(pdf|docx)$/i, "").trim() || "Documento";
+      const fileName = `${base}.pdf`;
+      const pdfBytes = await htmlToPdfBytes(base, html);
       setViewMode("pdf");
-      await loadPdfBytes(activeDoc.id, activeDoc.name, pdfBytes, 1, true, false);
-      showToast("Cambios guardados en un PDF limpio y actualizado.");
+      setStandaloneWord(null);
+      const docId = `${fileName}-${pdfBytes.byteLength}-${Date.now()}`;
+      await loadPdfBytes(docId, fileName, pdfBytes, 1, true, false);
+      showToast(`"${fileName}" guardado y abierto como PDF.`);
     } catch {
-      showToast("No se pudo convertir la vista Word a PDF.");
+      showToast("No se pudo convertir el documento a PDF.");
     } finally {
       setIsExportingWord(false);
     }
@@ -1094,8 +1146,10 @@ export function EditorWorkspace() {
   const handleGoHome = async () => {
     await cleanupCurrentPdf();
     setActiveDoc(null);
+    setStandaloneWord(null);
+    setStandaloneSlides(null);
     setViewMode("pdf");
-    setWordBlocks([]);
+    setWordHtml("");
     setAnnotations([]);
     setPastHistory([]);
     setFutureHistory([]);
@@ -1135,7 +1189,7 @@ export function EditorWorkspace() {
       <input
         ref={fileInputRef}
         type="file"
-        accept="application/pdf,.pdf"
+        accept="application/pdf,.pdf,.docx,.pptx"
         onChange={handleFileInputChange}
         className="hidden"
         aria-hidden="true"
@@ -1157,13 +1211,33 @@ export function EditorWorkspace() {
         aria-hidden="true"
       />
 
-      {!activeDoc ? (
+      {standaloneWord ? (
+        <WordSheetEditor
+          initialTitle={standaloneWord.title}
+          initialHtml={standaloneWord.html}
+          onClose={() => setStandaloneWord(null)}
+          onExportDocx={(t, h) => void handleExportHtmlDocx(t, h)}
+          onSaveAsPdf={(t, h) => void handleSaveHtmlAsPdf(t, h)}
+          isExporting={isExportingWord}
+        />
+      ) : standaloneSlides ? (
+        <SlidesEditor
+          initialTitle={standaloneSlides.title}
+          initialSlides={standaloneSlides.slides}
+          onClose={() => setStandaloneSlides(null)}
+        />
+      ) : !activeDoc ? (
         <div className="flex-1 overflow-y-auto">
           <HomeView
             recentDocs={recentDocs}
             onOpenFile={(file) => void openPdfFile(file)}
             onTriggerOpen={handleTriggerOpen}
-            onNewDocument={() => setNewDocOpen(true)}
+            onNewDocument={() =>
+              setStandaloneWord({ title: "Documento nuevo", html: "" })
+            }
+            onNewSlides={() =>
+              setStandaloneSlides({ title: "Presentación nueva" })
+            }
             onQuickAction={handleQuickAction}
             onOpenRecent={(doc) => void handleOpenRecent(doc)}
             onRemoveRecent={(id) => void handleRemoveRecent(id)}
@@ -1277,15 +1351,16 @@ export function EditorWorkspace() {
             )}
 
             {viewMode === "word" ? (
-              <WordModeView
-                fileName={activeDoc.name}
-                blocks={wordBlocks}
-                onChangeBlocks={setWordBlocks}
-                onExportDocx={() => void handleExportWordDocx()}
-                onApplyToPdf={() => void handleApplyWordToPdf()}
-                isLoading={isExtractingWord}
-                isExporting={isExportingWord}
-              />
+              <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+                <WordSheetEditor
+                  initialTitle={activeDoc.name.replace(/\.pdf$/i, "")}
+                  initialHtml={wordHtml}
+                  onClose={() => setViewMode("pdf")}
+                  onExportDocx={(t, h) => void handleExportHtmlDocx(t, h)}
+                  onSaveAsPdf={(t, h) => void handleSaveHtmlAsPdf(t, h)}
+                  isExporting={isExportingWord}
+                />
+              </div>
             ) : (
             <main
               ref={scrollContainerRef}
