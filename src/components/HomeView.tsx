@@ -149,7 +149,7 @@ export function HomeView({
             title="Buscar nuevas versiones en GitHub Releases"
             className="motion-state hidden sm:inline-flex items-center gap-1 rounded-md px-2 py-1 font-mono text-[11px] tabular-nums text-on-surface-variant hover:bg-surface-container hover:text-primary cursor-pointer"
           >
-            v0.5.0 · Buscar actualizaciones
+            v0.5.1 · Buscar actualizaciones
           </button>
           <div
             className="inline-flex items-center gap-1.5 text-xs text-on-surface-variant whitespace-nowrap shrink-0"

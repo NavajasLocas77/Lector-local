@@ -983,58 +983,35 @@ export function WordSheetEditor({
 
         <main
           onScroll={handleScroll}
-          className="word-editor-scroll flex-1 overflow-auto bg-[#e6e5ec] dark:bg-[#121319] py-8 px-4 flex justify-center"
+          className="word-editor-scroll flex-1 overflow-auto bg-[#e9edf3] py-8 px-4 flex justify-center"
         >
           <div
             className="relative shrink-0"
             style={{ width: dims.widthPx, height: totalCanvasHeight }}
           >
-            {/* Physical paper sheets background layer (headers, footers, page numbers, gaps) */}
+            {/* Layer 1 (behind text): crisp white paper sheets */}
             {Array.from({ length: pageCount }, (_, i) => {
               const pNum = i + 1;
-              const hideChrome = differentFirstPage && pNum === 1;
               return (
                 <div
-                  key={pNum}
+                  key={`sheet-${pNum}`}
                   aria-hidden="true"
                   style={{
                     top: i * pageStride,
                     width: dims.widthPx,
                     height: pageHeight,
                   }}
-                  className="pointer-events-none absolute left-0 bg-[#fffdfa] rounded-[3px] shadow-[0_2px_10px_rgba(26,27,33,0.10),0_0_0_1px_rgba(26,27,33,0.08)]"
-                >
-                  {!hideChrome && headerText && (
-                    <div
-                      style={{ left: margins.left, right: margins.right }}
-                      className="absolute top-6 text-center text-[11px] text-[#64748b] truncate"
-                    >
-                      {headerText}
-                    </div>
-                  )}
-                  {!hideChrome && (footerText || showPageNumbers) && (
-                    <div
-                      style={{ left: margins.left, right: margins.right }}
-                      className="absolute bottom-6 flex items-center justify-between text-[11px] text-[#64748b] font-mono tabular-nums"
-                    >
-                      <span className="font-sans truncate pr-4">{footerText}</span>
-                      {showPageNumbers && (
-                        <span className="shrink-0 ml-auto">
-                          Página {pNum} de {pageCount}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
+                  className="pointer-events-none absolute left-0 bg-white rounded-[3px] shadow-[0_2px_10px_rgba(26,27,33,0.10),0_0_0_1px_rgba(26,27,33,0.08)]"
+                />
               );
             })}
 
-            {/* Continuous single contentEditable layer aligned directly inside physical margins */}
+            {/* Layer 2 (editable text): continuous contentEditable aligned inside margins */}
             {isEmpty && (
               <div
                 aria-hidden="true"
                 style={{ top: margins.top, left: margins.left, right: margins.right }}
-                className="pointer-events-none absolute text-[#94a3b8] text-sm leading-relaxed"
+                className="pointer-events-none absolute z-10 text-[#94a3b8] text-sm leading-relaxed"
               >
                 Empieza a escribir tu documento… (usa <strong className="font-medium">Ctrl+Enter</strong> para salto de página o <strong className="font-medium">Plantillas</strong> para formato APA 7).
               </div>
@@ -1049,6 +1026,12 @@ export function WordSheetEditor({
                 updateCounts();
                 schedulePaginate();
               }}
+              onPaste={() => {
+                window.setTimeout(() => {
+                  updateCounts();
+                  recalculatePagination();
+                }, 80);
+              }}
               onKeyDown={handleEditorKeyDown}
               style={{
                 paddingTop: margins.top,
@@ -1061,6 +1044,71 @@ export function WordSheetEditor({
               }}
               className="word-sheet-content relative z-10 w-full text-[#1a1b21] text-[15px] focus:outline-none"
             />
+
+            {/* Layer 3 (opaque above margins/gaps): guarantees text NEVER overlaps gap or footer */}
+            {Array.from({ length: pageCount }, (_, i) => {
+              const pNum = i + 1;
+              const hideChrome = differentFirstPage && pNum === 1;
+              return (
+                <React.Fragment key={`mask-${pNum}`}>
+                  {/* Top margin / header opaque band */}
+                  <div
+                    aria-hidden="true"
+                    style={{
+                      top: i * pageStride,
+                      width: dims.widthPx,
+                      height: Math.max(24, margins.top - 6),
+                    }}
+                    className="pointer-events-none absolute left-0 z-20 bg-white rounded-t-[3px] flex items-center justify-center px-12"
+                  >
+                    {!hideChrome && headerText && (
+                      <span className="text-[11px] text-[#64748b] truncate">
+                        {headerText}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Bottom margin / footer opaque band */}
+                  <div
+                    aria-hidden="true"
+                    style={{
+                      top: i * pageStride + pageHeight - Math.max(28, margins.bottom - 6),
+                      width: dims.widthPx,
+                      height: Math.max(28, margins.bottom - 6),
+                    }}
+                    className="pointer-events-none absolute left-0 z-20 bg-white rounded-b-[3px] flex items-center justify-between"
+                  >
+                    {!hideChrome && (footerText || showPageNumbers) && (
+                      <div
+                        style={{ paddingLeft: margins.left, paddingRight: margins.right }}
+                        className="w-full flex items-center justify-between text-[11px] text-[#64748b] font-mono tabular-nums"
+                      >
+                        <span className="font-sans truncate pr-4">{footerText}</span>
+                        {showPageNumbers && (
+                          <span className="shrink-0 ml-auto">
+                            Página {pNum} de {pageCount}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Solid gray separation gap between physical sheets */}
+                  {i < pageCount - 1 && (
+                    <div
+                      aria-hidden="true"
+                      style={{
+                        top: i * pageStride + pageHeight,
+                        width: dims.widthPx + 4,
+                        height: PAGE_GAP_PX,
+                        left: -2,
+                      }}
+                      className="pointer-events-none absolute z-20 bg-[#e9edf3] border-t border-b border-[#cbd5e1]/60"
+                    />
+                  )}
+                </React.Fragment>
+              );
+            })}
           </div>
         </main>
       </div>
