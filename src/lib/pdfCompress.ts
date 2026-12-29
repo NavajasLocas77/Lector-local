@@ -104,9 +104,19 @@ async function compressBalanced(
         filterObj.lookup(0) === dctDecodeName);
     if (!isJpeg) continue;
 
-    // Skip CMYK/Decode-customized streams to avoid color inversion in browser canvas
+    // Skip CMYK/ICCBased/Decode-customized streams to avoid color inversion in browser canvas
     const colorSpace = dict.lookup(colorSpaceKey);
-    if (colorSpace === deviceCmykName || dict.has(decodeKey)) continue;
+    const isSafeColorSpace =
+      !colorSpace ||
+      colorSpace === deviceRgbName ||
+      colorSpace === deviceGrayName;
+    if (
+      !isSafeColorSpace ||
+      dict.has(decodeKey) ||
+      dict.has(PDFName.of("DecodeParms"))
+    ) {
+      continue;
+    }
 
     jpegStreams.push(obj);
   }
@@ -260,7 +270,8 @@ async function compressMaximum(
       onProgress?.(i, totalPages);
     }
 
-    return await outDoc.save({ useObjectStreams: true });
+    const saved = await outDoc.save({ useObjectStreams: true });
+    return saved.byteLength < originalBytes.byteLength ? saved : originalBytes;
   } finally {
     await pdf.cleanup?.();
     await pdf.destroy();

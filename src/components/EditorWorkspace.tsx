@@ -107,7 +107,7 @@ function downloadBytes(bytes: Uint8Array, fileName: string, mime = "application/
   a.href = url;
   a.download = fileName;
   a.click();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function EditorWorkspace() {
@@ -319,8 +319,13 @@ export function EditorWorkspace() {
       const worker = searchWorkerRef.current;
       if (!worker) return;
 
+      const controller = new AbortController();
+      indexAbortRef.current = controller;
+
       const totalPages = pdf.numPages;
       const cachedJson = await loadSearchIndex(docId, totalPages);
+      if (controller.signal.aborted) return;
+
       if (cachedJson) {
         worker.postMessage({ type: "LOAD_JSON", json: cachedJson });
         setIndexingProgress({ indexed: totalPages, total: totalPages });
@@ -344,8 +349,6 @@ export function EditorWorkspace() {
       }
 
       worker.postMessage({ type: "INIT" });
-      const controller = new AbortController();
-      indexAbortRef.current = controller;
       setIndexingProgress({ indexed: 0, total: totalPages });
       let totalWords = 0;
 
@@ -573,6 +576,28 @@ export function EditorWorkspace() {
     setCurrentPage(bestPage);
   }, []);
 
+  // Cleanup active PDF worker on unmount
+  useEffect(() => {
+    return () => {
+      void cleanupCurrentPdf();
+    };
+  }, [cleanupCurrentPdf]);
+
+  // Helper applying BOTH annotations AND permanent redactions everywhere we export/compress/protect
+  const buildExportedPdfBytes = useCallback(
+    async (bytes: Uint8Array, anns: PdfAnnotation[]): Promise<Uint8Array> => {
+      const withAnns =
+        anns.length > 0 ? await applyAnnotationsToPdf(bytes, anns) : bytes;
+      const redactions = anns.filter(
+        (a): a is Extract<PdfAnnotation, { kind: "redact" }> => a.kind === "redact"
+      );
+      return redactions.length > 0
+        ? await applyPermanentRedactions(withAnns, redactions)
+        : withAnns;
+    },
+    []
+  );
+
   // --- Annotations handlers with Undo / Redo ---
   const commitAnnotations = useCallback(
     (next: PdfAnnotation[]) => {
@@ -711,6 +736,8 @@ export function EditorWorkspace() {
           a.pageNumber > currentPage ? { ...a, pageNumber: a.pageNumber - 1 } : a
         );
       setAnnotations(adjustedAnns);
+      setPastHistory([]);
+      setFutureHistory([]);
       await loadPdfBytes(activeDoc.id, activeDoc.name, nextBytes, nextPage, true, true);
       showToast(`Página ${currentPage} eliminada.`);
     } catch (err) {
@@ -778,6 +805,9 @@ export function EditorWorkspace() {
     e.target.value = "";
     if (!file) return;
     const reader = new FileReader();
+    reader.onerror = () => {
+      showToast("No se pudo leer la imagen seleccionada.");
+    };
     reader.onload = () => {
       if (typeof reader.result === "string") {
         setPendingImage(reader.result);
@@ -847,10 +877,7 @@ export function EditorWorkspace() {
     if (!activeDoc) return;
     setIsProtecting(true);
     try {
-      const baseBytes =
-        annotations.length > 0
-          ? await applyAnnotationsToPdf(activeDoc.bytes, annotations)
-          : activeDoc.bytes;
+      const baseBytes = await buildExportedPdfBytes(activeDoc.bytes, annotations);
       const encrypted = await protectPdfWithPassword(baseBytes, password);
       const baseName = activeDoc.name.replace(/\.pdf$/i, "");
       downloadBytes(encrypted, `${baseName}_protegido.pdf`);
@@ -867,14 +894,10 @@ export function EditorWorkspace() {
   const handleExport = async () => {
     if (!activeDoc) return;
     try {
-      const exported = await applyAnnotationsToPdf(activeDoc.bytes, annotations);
+      const finalBytes = await buildExportedPdfBytes(activeDoc.bytes, annotations);
       const redactions = annotations.filter(
         (a): a is Extract<PdfAnnotation, { kind: "redact" }> => a.kind === "redact"
       );
-      const finalBytes =
-        redactions.length > 0
-          ? await applyPermanentRedactions(exported, redactions)
-          : exported;
       downloadBytes(finalBytes, activeDoc.name);
       showToast(
         redactions.length > 0
@@ -910,6 +933,17 @@ export function EditorWorkspace() {
       const [moved] = order.splice(fromIdx, 1);
       order.splice(toIdx, 0, moved);
       const reordered = await reorderPdfPages(activeDoc.bytes, order);
+      // Remap annotation page numbers so notes/highlights stay on their moved page
+      const pageMap = new Map<number, number>();
+      order.forEach((oldPage, newIdx) => pageMap.set(oldPage, newIdx + 1));
+      setAnnotations((prev) =>
+        prev.map((a) => ({
+          ...a,
+          pageNumber: pageMap.get(a.pageNumber) ?? a.pageNumber,
+        }))
+      );
+      setPastHistory([]);
+      setFutureHistory([]);
       await loadPdfBytes(activeDoc.id, activeDoc.name, reordered, toPage, true, true);
       showToast(`Página ${fromPage} movida a la posición ${toPage}.`);
     } catch {
@@ -988,7 +1022,7 @@ export function EditorWorkspace() {
       a.href = url;
       a.download = `${activeDoc.name.replace(/\.pdf$/i, "")}_pag${currentPage}.png`;
       a.click();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       showToast(`Página ${currentPage} exportada como PNG.`);
     } catch {
       showToast("No se pudo exportar la página a PNG.");
@@ -1023,10 +1057,7 @@ export function EditorWorkspace() {
     if (!activeDoc) return;
     setIsCompressing(true);
     try {
-      const baseBytes =
-        annotations.length > 0
-          ? await applyAnnotationsToPdf(activeDoc.bytes, annotations)
-          : activeDoc.bytes;
+      const baseBytes = await buildExportedPdfBytes(activeDoc.bytes, annotations);
 
       const result = await compressPdf(baseBytes, level);
       const baseName = activeDoc.name.replace(/\.pdf$/i, "");

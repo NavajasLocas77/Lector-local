@@ -80,7 +80,10 @@ function cleanBaseTitle(fileName: string, extensionPattern: RegExp, fallback: st
  * con fuentes estándar de PDF, conservando tildes, eñes y signos comunes.
  */
 function sanitizeWinAnsi(text: string, font: PDFFont): string {
-  const normalized = text.replace(/\u00A0/g, " ").replace(/\t/g, "  ");
+  const normalized = text
+    .normalize("NFC")
+    .replace(/\u00A0/g, " ")
+    .replace(/\t/g, "  ");
   try {
     font.encodeText(normalized);
     return normalized;

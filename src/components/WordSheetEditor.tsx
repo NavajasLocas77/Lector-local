@@ -90,8 +90,9 @@ function sanitizeHtmlForExport(el: HTMLElement): string {
   const clone = el.cloneNode(true) as HTMLElement;
   // Remove layout-only page push spacers before exporting
   clone.querySelectorAll<HTMLElement>("[data-page-pushed]").forEach((node) => {
-    node.style.marginTop = "";
+    node.style.marginTop = node.getAttribute("data-orig-margin-top") ?? "";
     node.style.paddingTop = "";
+    node.removeAttribute("data-orig-margin-top");
     node.removeAttribute("data-page-pushed");
   });
   clone.querySelectorAll<HTMLElement>('[data-page-break="true"]').forEach((node) => {
@@ -114,6 +115,7 @@ export function WordSheetEditor({
   const layoutMenuRef = useRef<HTMLDivElement | null>(null);
   const tplMenuRef = useRef<HTMLDivElement | null>(null);
   const paginateTimerRef = useRef<number | null>(null);
+  const lastInitHtmlRef = useRef<string | null>(null);
 
   const [title, setTitle] = useState(initialTitle);
   const [paperSize, setPaperSize] = useState<PaperSizeId>("letter");
@@ -185,8 +187,9 @@ export function WordSheetEditor({
     // 1. Reset previous auto-push spacing so measurement is deterministic
     for (const block of blocks) {
       if (block.hasAttribute("data-page-pushed")) {
+        block.style.marginTop = block.getAttribute("data-orig-margin-top") ?? "";
         block.style.paddingTop = "";
-        block.style.marginTop = "";
+        block.removeAttribute("data-orig-margin-top");
         block.removeAttribute("data-page-pushed");
       }
       if (block.getAttribute("data-page-break") === "true") {
@@ -232,13 +235,32 @@ export function WordSheetEditor({
         yOnPage + blockHeight > usableBottom &&
         blockHeight < printableHeight * 0.92;
       const insideGapOrMargin = yOnPage >= usableBottom || yOnPage < margins.top - 2;
+      const tag = block.tagName.toLowerCase();
+      const isHeading = tag === "h1" || tag === "h2" || tag === "h3";
+      const remainingOnPage = usableBottom - yOnPage;
+      const orphanHeading =
+        isHeading &&
+        yOnPage >= margins.top - 2 &&
+        remainingOnPage < 96 &&
+        blockHeight < printableHeight * 0.92;
 
-      if (crossesBottom || insideGapOrMargin) {
+      if (crossesBottom || insideGapOrMargin || orphanHeading) {
         const targetPage = yOnPage < margins.top - 2 ? pageIdx : pageIdx + 1;
         const targetTop = targetPage * pageStride + margins.top;
         const shift = Math.ceil(targetTop - topInEditor);
         if (shift > 0) {
-          block.style.paddingTop = `${shift}px`;
+          if (!block.hasAttribute("data-orig-margin-top")) {
+            block.setAttribute("data-orig-margin-top", block.style.marginTop || "");
+          }
+          const curMt = parseFloat(window.getComputedStyle(block).marginTop) || 0;
+          let nextMt = curMt + shift;
+          block.style.marginTop = `${nextMt}px`;
+          const afterTop = block.getBoundingClientRect().top - editorTop;
+          const delta = Math.ceil(targetTop - afterTop);
+          if (delta > 0) {
+            nextMt += delta;
+            block.style.marginTop = `${nextMt}px`;
+          }
           block.setAttribute("data-page-pushed", "true");
           pageIdx = targetPage;
         }
@@ -296,14 +318,17 @@ export function WordSheetEditor({
     setCharCount(text.length);
   }, []);
 
-  // Initialize content once
+  // Initialize content only when initialHtml actually changes
   useEffect(() => {
     const el = editorRef.current;
     if (!el) return;
+    if (lastInitHtmlRef.current === initialHtml) return;
+    lastInitHtmlRef.current = initialHtml;
     el.innerHTML = initialHtml && initialHtml.trim() ? initialHtml : "<p><br></p>";
     updateCounts();
     schedulePaginate();
-  }, [initialHtml, schedulePaginate, updateCounts]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialHtml]);
 
   // Re-paginate whenever page size, orientation, margins, font or line spacing change
   useEffect(() => {
@@ -324,29 +349,37 @@ export function WordSheetEditor({
     return () => window.removeEventListener("mousedown", onDown);
   }, []);
 
+  const saveDraftNow = useCallback(() => {
+    try {
+      const el = editorRef.current;
+      if (!el) return;
+      window.localStorage.setItem(
+        DRAFT_KEY,
+        JSON.stringify({
+          title,
+          html: sanitizeHtmlForExport(el),
+          paperSize,
+          orientation,
+          marginPreset,
+          lineSpacing,
+          fontName,
+          headerText,
+          footerText,
+          savedAt: Date.now(),
+        })
+      );
+    } catch {
+      // Ignore quota errors
+    }
+  }, [title, paperSize, orientation, marginPreset, lineSpacing, fontName, headerText, footerText]);
+
   // Quiet local autosave draft (never blocks UI)
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      try {
-        const el = editorRef.current;
-        if (!el) return;
-        window.localStorage.setItem(
-          DRAFT_KEY,
-          JSON.stringify({
-            title,
-            paperSize,
-            orientation,
-            marginPreset,
-            lineSpacing,
-            savedAt: Date.now(),
-          })
-        );
-      } catch {
-        // Ignore quota errors
-      }
+      saveDraftNow();
     }, 1000);
     return () => window.clearTimeout(timer);
-  }, [title, paperSize, orientation, marginPreset, lineSpacing, wordCount]);
+  }, [saveDraftNow, wordCount, charCount]);
 
   const exec = (cmd: string, value?: string) => {
     editorRef.current?.focus();
@@ -415,14 +448,32 @@ export function WordSheetEditor({
       return;
     }
 
-    // Pass 1: insert TOC container + explicit page break at the start
+    const renderTocRows = (headings: Element[], editorTop: number) =>
+      headings
+        .map((h) => {
+          const tag = h.tagName.toLowerCase();
+          const indent = tag === "h1" ? 0 : tag === "h2" ? 18 : 34;
+          const txt = (h.textContent ?? "")
+            .trim()
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;");
+          const relTop = Math.max(0, h.getBoundingClientRect().top - editorTop);
+          const pg = Math.max(1, Math.floor(relTop / pageStride) + 1);
+          const fw = tag === "h1" ? "font-weight:600;" : "font-weight:400;";
+          return `<p style="margin:3px 0;padding-left:${indent}px;${fw}display:flex;justify-content:space-between;gap:8px;"><span>${txt}</span><span>${pg}</span></p>`;
+        })
+        .join("");
+
+    // Pass 1: insert TOC with preliminary rows + explicit page break so its real height is accounted for
+    const prelimTop = el.getBoundingClientRect().top;
     const toc = document.createElement("div");
     toc.setAttribute("data-toc-generated", "true");
     toc.setAttribute(
       "style",
       "margin:0 0 12px 0;padding:16px 20px;border:1px solid #d6d6e3;border-radius:8px;background:#f7f6fb;"
     );
-    toc.innerHTML = `<h2 style="margin:0 0 10px 0;color:#20398f;">Tabla de contenido</h2>`;
+    toc.innerHTML = `<h2 style="margin:0 0 10px 0;color:#20398f;">Tabla de contenido</h2>${renderTocRows(initialHeadings, prelimTop)}`;
 
     const tocBreak = document.createElement("div");
     tocBreak.setAttribute("data-page-break", "true");
@@ -433,7 +484,7 @@ export function WordSheetEditor({
     el.insertBefore(toc, first);
     el.insertBefore(tocBreak, toc.nextSibling);
 
-    // Pass 2: paginate WITH the TOC inserted, then read exact real page numbers
+    // Pass 2: paginate WITH the full-height TOC inserted, then update rows with real final page numbers
     recalculatePagination();
 
     const editorTop = el.getBoundingClientRect().top;
@@ -443,23 +494,7 @@ export function WordSheetEditor({
         !h.closest('[data-toc-generated="true"]')
     );
 
-    const rows = realHeadings
-      .map((h) => {
-        const tag = h.tagName.toLowerCase();
-        const indent = tag === "h1" ? 0 : tag === "h2" ? 18 : 34;
-        const txt = (h.textContent ?? "")
-          .trim()
-          .replace(/&/g, "&amp;")
-          .replace(/</g, "&lt;")
-          .replace(/>/g, "&gt;");
-        const relTop = Math.max(0, h.getBoundingClientRect().top - editorTop);
-        const pg = Math.max(1, Math.floor(relTop / pageStride) + 1);
-        const fw = tag === "h1" ? "font-weight:600;" : "font-weight:400;";
-        return `<p style="margin:3px 0;padding-left:${indent}px;${fw}display:flex;justify-content:space-between;gap:8px;"><span>${txt}</span><span>${pg}</span></p>`;
-      })
-      .join("");
-
-    toc.innerHTML = `<h2 style="margin:0 0 10px 0;color:#20398f;">Tabla de contenido</h2>${rows}`;
+    toc.innerHTML = `<h2 style="margin:0 0 10px 0;color:#20398f;">Tabla de contenido</h2>${renderTocRows(realHeadings, editorTop)}`;
     recalculatePagination();
     updateCounts();
     showToast(`Tabla de contenido generada con páginas reales (${realHeadings.length} títulos).`);
@@ -506,6 +541,12 @@ export function WordSheetEditor({
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
       e.preventDefault();
       handleInsertPageBreak();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      saveDraftNow();
+      showToast("Borrador guardado localmente en tu equipo.");
     }
   };
 

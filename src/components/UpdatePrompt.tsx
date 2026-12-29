@@ -108,7 +108,7 @@ export function UpdatePrompt() {
         } else {
           showStatusNotice(
             {
-              text: "Ya tienes la última versión instalada (v0.5.1).",
+              text: "Ya tienes la última versión instalada (v0.5.2).",
               tone: "success",
             },
             3000
