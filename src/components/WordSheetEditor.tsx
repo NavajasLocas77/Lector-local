@@ -83,10 +83,15 @@ const LINE_SPACINGS = [
 
 function sanitizeHtmlForExport(el: HTMLElement): string {
   const clone = el.cloneNode(true) as HTMLElement;
-  // Remove layout-only page push margins before exporting
+  // Remove layout-only page push spacers before exporting
   clone.querySelectorAll<HTMLElement>("[data-page-pushed]").forEach((node) => {
     node.style.marginTop = "";
+    node.style.paddingTop = "";
     node.removeAttribute("data-page-pushed");
+  });
+  clone.querySelectorAll<HTMLElement>('[data-page-break="true"]').forEach((node) => {
+    node.style.marginBottom = "";
+    node.style.height = "";
   });
   return clone.innerHTML;
 }
@@ -164,23 +169,29 @@ export function WordSheetEditor({
   const pageStride = pageHeight + PAGE_GAP_PX;
   const printableHeight = Math.max(120, pageHeight - margins.top - margins.bottom);
 
-  // Real Enfoque A hybrid pagination: pushes blocks cleanly across physical page gaps
+  // Real Enfoque A hybrid pagination using non-collapsing spacers (paddingTop / break height)
   const recalculatePagination = useCallback(() => {
     const el = editorRef.current;
     if (!el) return;
 
-    // 1. Reset previous auto-push margins so measurement is deterministic
     const blocks = Array.from(el.children) as HTMLElement[];
+
+    // 1. Reset previous auto-push spacing so measurement is deterministic
     for (const block of blocks) {
       if (block.hasAttribute("data-page-pushed")) {
+        block.style.paddingTop = "";
         block.style.marginTop = "";
         block.removeAttribute("data-page-pushed");
       }
+      if (block.getAttribute("data-page-break") === "true") {
+        block.style.marginBottom = "14px";
+        block.style.height = "1px";
+      }
     }
 
-    // 2. Walk blocks top-to-bottom and push any block crossing the page bottom margin
-    //    or after an explicit [data-page-break="true"] onto the start of the next sheet.
-    const editorRect = el.getBoundingClientRect();
+    // 2. Walk blocks top-to-bottom and push any block crossing the printable bottom
+    //    or following an explicit [data-page-break="true"] onto the exact top of the next sheet.
+    const editorTop = el.getBoundingClientRect().top;
     let maxPageIndex = 0;
 
     for (let i = 0; i < blocks.length; i++) {
@@ -188,35 +199,31 @@ export function WordSheetEditor({
       const isBreak = block.getAttribute("data-page-break") === "true";
 
       const rect = block.getBoundingClientRect();
-      const topInEditor = rect.top - editorRect.top;
-      const bottomInEditor = rect.bottom - editorRect.top;
+      const topInEditor = rect.top - editorTop;
+      const bottomInEditor = rect.bottom - editorTop;
 
       let pageIdx = Math.max(0, Math.floor(topInEditor / pageStride));
       const yOnPage = topInEditor - pageIdx * pageStride;
       const usableBottom = margins.top + printableHeight;
 
       if (isBreak) {
-        // Push the next sibling block cleanly onto the top margin of the NEXT physical sheet
         const nextBlock = blocks[i + 1];
         if (nextBlock) {
-          const nextPageTop = (pageIdx + 1) * pageStride + margins.top;
-          const nextRect = nextBlock.getBoundingClientRect();
-          const nextTopInEditor = nextRect.top - editorRect.top;
-          const delta = Math.max(0, Math.ceil(nextPageTop - nextTopInEditor));
-          if (delta > 0) {
-            nextBlock.style.marginTop = `${delta}px`;
-            nextBlock.setAttribute("data-page-pushed", "true");
-          }
-          maxPageIndex = Math.max(maxPageIndex, pageIdx + 1);
+          const targetPage = pageIdx + 1;
+          const nextPageTop = targetPage * pageStride + margins.top;
+          const breakTop = topInEditor;
+          const spacerNeeded = Math.max(14, Math.ceil(nextPageTop - breakTop));
+          block.style.marginBottom = "0px";
+          block.style.height = `${spacerNeeded}px`;
+          maxPageIndex = Math.max(maxPageIndex, targetPage);
         }
         continue;
       }
 
-      // If block starts in the footer/gap region or crosses the bottom printable boundary
       const blockHeight = rect.height;
       const crossesBottom =
         yOnPage < usableBottom &&
-        topInEditor - pageIdx * pageStride + blockHeight > usableBottom &&
+        yOnPage + blockHeight > usableBottom &&
         blockHeight < printableHeight * 0.92;
       const insideGapOrMargin = yOnPage >= usableBottom || yOnPage < margins.top - 2;
 
@@ -225,15 +232,17 @@ export function WordSheetEditor({
         const targetTop = targetPage * pageStride + margins.top;
         const shift = Math.ceil(targetTop - topInEditor);
         if (shift > 0) {
-          block.style.marginTop = `${shift}px`;
+          block.style.paddingTop = `${shift}px`;
           block.setAttribute("data-page-pushed", "true");
           pageIdx = targetPage;
         }
       }
 
+      const finalRect = block.getBoundingClientRect();
+      const finalBottom = finalRect.bottom - editorTop;
       const finalPageIdx = Math.max(
         pageIdx,
-        Math.floor(Math.max(0, bottomInEditor - 4) / pageStride)
+        Math.floor(Math.max(0, finalBottom - 4) / pageStride)
       );
       if (finalPageIdx > maxPageIndex) maxPageIndex = finalPageIdx;
     }
@@ -243,13 +252,15 @@ export function WordSheetEditor({
 
     // 3. Extract live headings outline with accurate physical page numbers
     const headings = Array.from(el.querySelectorAll("h1, h2, h3")).filter(
-      (h) => (h.textContent ?? "").trim().length > 0
+      (h) =>
+        (h.textContent ?? "").trim().length > 0 &&
+        !h.closest('[data-toc-generated="true"]')
     ) as HTMLElement[];
 
     setOutline(
       headings.map((h, idx) => {
         const hRect = h.getBoundingClientRect();
-        const relTop = Math.max(0, hRect.top - editorRect.top);
+        const relTop = Math.max(0, hRect.top - editorTop);
         const pg = Math.max(1, Math.floor(relTop / pageStride) + 1);
         const tag = h.tagName.toLowerCase();
         return {
@@ -382,21 +393,51 @@ export function WordSheetEditor({
     const el = editorRef.current;
     if (!el) return;
 
-    const existing = el.querySelector('[data-toc-generated="true"]');
-    if (existing) existing.remove();
+    // Remove previous TOC and its page break so updating is idempotent
+    const existingToc = el.querySelector('[data-toc-generated="true"]');
+    if (existingToc) {
+      const next = existingToc.nextElementSibling;
+      if (next && next.getAttribute("data-toc-break") === "true") next.remove();
+      existingToc.remove();
+    }
 
-    recalculatePagination();
-
-    const headings = Array.from(el.querySelectorAll("h1, h2, h3")).filter(
+    const initialHeadings = Array.from(el.querySelectorAll("h1, h2, h3")).filter(
       (h) => (h.textContent ?? "").trim().length > 0
     );
-    if (headings.length === 0) {
+    if (initialHeadings.length === 0) {
       showToast("Usa Título 1, Título 2 o Título 3 primero para generar la tabla.");
       return;
     }
 
+    // Pass 1: insert TOC container + explicit page break at the start
+    const toc = document.createElement("div");
+    toc.setAttribute("data-toc-generated", "true");
+    toc.setAttribute(
+      "style",
+      "margin:0 0 12px 0;padding:16px 20px;border:1px solid #d6d6e3;border-radius:8px;background:#f7f6fb;"
+    );
+    toc.innerHTML = `<h2 style="margin:0 0 10px 0;color:#20398f;">Tabla de contenido</h2>`;
+
+    const tocBreak = document.createElement("div");
+    tocBreak.setAttribute("data-page-break", "true");
+    tocBreak.setAttribute("data-toc-break", "true");
+    tocBreak.setAttribute("contenteditable", "false");
+
+    const first = el.firstChild;
+    el.insertBefore(toc, first);
+    el.insertBefore(tocBreak, toc.nextSibling);
+
+    // Pass 2: paginate WITH the TOC inserted, then read exact real page numbers
+    recalculatePagination();
+
     const editorTop = el.getBoundingClientRect().top;
-    const rows = headings
+    const realHeadings = Array.from(el.querySelectorAll("h1, h2, h3")).filter(
+      (h) =>
+        (h.textContent ?? "").trim().length > 0 &&
+        !h.closest('[data-toc-generated="true"]')
+    );
+
+    const rows = realHeadings
       .map((h) => {
         const tag = h.tagName.toLowerCase();
         const indent = tag === "h1" ? 0 : tag === "h2" ? 18 : 34;
@@ -412,17 +453,10 @@ export function WordSheetEditor({
       })
       .join("");
 
-    const toc = document.createElement("div");
-    toc.setAttribute("data-toc-generated", "true");
-    toc.setAttribute(
-      "style",
-      "margin:0 0 20px 0;padding:14px 18px;border:1px solid #d6d6e3;border-radius:8px;background:#f7f6fb;"
-    );
     toc.innerHTML = `<h2 style="margin:0 0 10px 0;color:#20398f;">Tabla de contenido</h2>${rows}`;
-    el.insertBefore(toc, el.firstChild);
+    recalculatePagination();
     updateCounts();
-    schedulePaginate();
-    showToast(`Tabla de contenido generada con páginas reales (${headings.length} títulos).`);
+    showToast(`Tabla de contenido generada con páginas reales (${realHeadings.length} títulos).`);
   };
 
   const handleApplyApa7 = () => {
