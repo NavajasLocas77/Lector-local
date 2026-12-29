@@ -13,7 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { formatBytes, type RecentDocument } from "@/lib/types";
-import { PREVIEW_UPDATE_EVENT } from "@/components/UpdatePrompt";
+import { CHECK_UPDATE_EVENT } from "@/components/UpdatePrompt";
 
 interface HomeViewProps {
   recentDocs: RecentDocument[];
@@ -143,11 +143,11 @@ export function HomeView({
         <div className="flex items-center gap-3 shrink-0">
           <button
             type="button"
-            onClick={() => window.dispatchEvent(new Event(PREVIEW_UPDATE_EVENT))}
-            title="Ver aviso de actualizaciones (v0.3.1)"
+            onClick={() => window.dispatchEvent(new Event(CHECK_UPDATE_EVENT))}
+            title="Buscar nuevas versiones en GitHub Releases"
             className="motion-state hidden sm:inline-flex items-center gap-1 rounded-md px-2 py-1 font-mono text-[11px] tabular-nums text-on-surface-variant hover:bg-surface-container hover:text-primary cursor-pointer"
           >
-            v0.3.1 · Probar aviso
+            v0.4.0 · Buscar actualizaciones
           </button>
           <div
             className="inline-flex items-center gap-1.5 text-xs text-on-surface-variant whitespace-nowrap shrink-0"

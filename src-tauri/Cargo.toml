@@ -1,6 +1,6 @@
 [package]
 name = "lector-local-pdf"
-version = "0.3.1"
+version = "0.4.0"
 description = "Lector y editor de PDF gratuito, rapido y 100% local para estudiantes"
 edition = "2021"
 

@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Download, RefreshCw, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { CheckCircle2, Download, Info, RefreshCw, X } from "lucide-react";
 
 interface UpdateInfo {
   version: string;
@@ -15,6 +15,12 @@ interface UpdateInfo {
   ) => Promise<void>;
 }
 
+interface StatusNotice {
+  text: string;
+  tone: "info" | "success" | "error";
+}
+
+export const CHECK_UPDATE_EVENT = "lector-local-pdf:check-update";
 export const PREVIEW_UPDATE_EVENT = "lector-local-pdf:preview-update";
 
 export function UpdatePrompt() {
@@ -23,16 +29,39 @@ export function UpdatePrompt() {
   const [progress, setProgress] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [previewDone, setPreviewDone] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<StatusNotice | null>(null);
+  const statusTimerRef = useRef<number | undefined>(undefined);
+  const checkingRef = useRef(false);
 
   useEffect(() => {
-    // Listen for explicit visual preview requests from the UI
+    const clearStatusTimer = () => {
+      if (statusTimerRef.current !== undefined) {
+        window.clearTimeout(statusTimerRef.current);
+        statusTimerRef.current = undefined;
+      }
+    };
+
+    const showStatusNotice = (notice: StatusNotice, durationMs?: number) => {
+      clearStatusTimer();
+      setStatusNotice(notice);
+      if (durationMs !== undefined) {
+        statusTimerRef.current = window.setTimeout(() => {
+          setStatusNotice(null);
+          statusTimerRef.current = undefined;
+        }, durationMs);
+      }
+    };
+
+    // Listen for explicit visual preview requests (kept for backwards compatibility)
     const onPreview = () => {
+      clearStatusTimer();
+      setStatusNotice(null);
       setErrorMsg(null);
       setProgress(0);
       setDownloading(false);
       setPreviewDone(false);
       setAvailableUpdate({
-        version: "0.1.1",
+        version: "0.4.0",
         isPreview: true,
         downloadAndInstall: async (onEvent) => {
           onEvent?.({ event: "Started", data: { contentLength: 100 } });
@@ -48,9 +77,60 @@ export function UpdatePrompt() {
       });
     };
 
-    window.addEventListener(PREVIEW_UPDATE_EVENT, onPreview);
+    // Listen for manual "Buscar actualizaciones" requests from the UI
+    const onCheckUpdate = async () => {
+      if (!("__TAURI_INTERNALS__" in window)) {
+        showStatusNotice(
+          {
+            text: "Las actualizaciones automáticas funcionan en la app de Windows (.exe).",
+            tone: "info",
+          },
+          5000
+        );
+        return;
+      }
 
-    // Real update check runs only inside the Tauri v2 desktop app
+      if (checkingRef.current) return;
+      checkingRef.current = true;
+      showStatusNotice({ text: "Buscando actualizaciones…", tone: "info" });
+
+      try {
+        const { check } = await import("@tauri-apps/plugin-updater");
+        const update = await check();
+        if (update) {
+          clearStatusTimer();
+          setStatusNotice(null);
+          setErrorMsg(null);
+          setProgress(0);
+          setDownloading(false);
+          setPreviewDone(false);
+          setAvailableUpdate(update as unknown as UpdateInfo);
+        } else {
+          showStatusNotice(
+            {
+              text: "Ya tienes la última versión instalada (v0.4.0).",
+              tone: "success",
+            },
+            3000
+          );
+        }
+      } catch {
+        showStatusNotice(
+          {
+            text: "No se pudo comprobar si hay actualizaciones. Intenta más tarde.",
+            tone: "error",
+          },
+          4000
+        );
+      } finally {
+        checkingRef.current = false;
+      }
+    };
+
+    window.addEventListener(PREVIEW_UPDATE_EVENT, onPreview);
+    window.addEventListener(CHECK_UPDATE_EVENT, onCheckUpdate);
+
+    // Real background update check runs only inside the Tauri v2 desktop app
     let cancelled = false;
     let timer: number | undefined;
 
@@ -60,6 +140,8 @@ export function UpdatePrompt() {
           const { check } = await import("@tauri-apps/plugin-updater");
           const update = await check();
           if (!cancelled && update) {
+            clearStatusTimer();
+            setStatusNotice(null);
             setAvailableUpdate(update as unknown as UpdateInfo);
           }
         } catch {
@@ -70,10 +152,63 @@ export function UpdatePrompt() {
 
     return () => {
       cancelled = true;
+      clearStatusTimer();
       if (timer) window.clearTimeout(timer);
       window.removeEventListener(PREVIEW_UPDATE_EVENT, onPreview);
+      window.removeEventListener(CHECK_UPDATE_EVENT, onCheckUpdate);
     };
   }, []);
+
+  if (!availableUpdate && !statusNotice) return null;
+
+  if (!availableUpdate && statusNotice) {
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className="surface-enter fixed bottom-5 right-5 z-50 w-[356px] max-w-[92vw] rounded-2xl border border-outline-variant bg-surface-container-lowest px-4 py-3 modal-shadow flex items-start justify-between gap-3"
+      >
+        <div className="flex items-start gap-2.5 min-w-0">
+          <span
+            className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+              statusNotice.tone === "success"
+                ? "status-chip-success"
+                : statusNotice.tone === "error"
+                  ? "bg-error/10 text-error"
+                  : "bg-secondary-container text-primary"
+            }`}
+          >
+            {statusNotice.tone === "success" ? (
+              <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <Info className="h-4 w-4" aria-hidden="true" />
+            )}
+          </span>
+          <p
+            className={`text-xs leading-relaxed pt-0.5 ${
+              statusNotice.tone === "error" ? "text-error" : "text-on-surface"
+            }`}
+          >
+            {statusNotice.text}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            if (statusTimerRef.current !== undefined) {
+              window.clearTimeout(statusTimerRef.current);
+              statusTimerRef.current = undefined;
+            }
+            setStatusNotice(null);
+          }}
+          aria-label="Cerrar aviso"
+          className="text-on-surface-variant hover:text-on-surface cursor-pointer shrink-0 mt-0.5"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+    );
+  }
 
   if (!availableUpdate) return null;
 

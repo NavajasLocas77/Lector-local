@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlignCenter,
   AlignJustify,
@@ -8,26 +8,42 @@ import {
   AlignRight,
   ArrowLeft,
   Bold,
-  ChevronDown,
+  BookMarked,
+  Check,
   FileDown,
   FileOutput,
   FileText,
-  Hash,
   Highlighter,
   ImagePlus,
   Italic,
+  LayoutTemplate,
   List,
   ListOrdered,
   ListTree,
   Loader2,
-  Palette,
+  PanelLeft,
   Printer,
   Redo2,
+  Scissors,
+  SlidersHorizontal,
   Strikethrough,
   Table,
   Underline,
   Undo2,
+  X,
 } from "lucide-react";
+import {
+  MARGIN_PRESETS,
+  PAGE_BREAK_HTML,
+  PAPER_SIZES,
+  WORD_TEMPLATES,
+  buildCoverPageHtml,
+  resolvePageDimensions,
+  type MarginPresetId,
+  type PageOrientation,
+  type PaperSizeId,
+  type WordTemplateId,
+} from "@/lib/wordTemplates";
 
 export interface WordSheetEditorProps {
   initialTitle?: string;
@@ -38,1143 +54,1018 @@ export interface WordSheetEditorProps {
   isExporting?: boolean;
 }
 
-type BlockStyleValue = "p" | "h1" | "h2" | "h3";
-
-interface ToolbarState {
-  blockStyle: BlockStyleValue;
-  fontName: string;
-  fontSize: string;
-  bold: boolean;
-  italic: boolean;
-  underline: boolean;
-  strikeThrough: boolean;
-  align: "left" | "center" | "right" | "justify";
-  unorderedList: boolean;
-  orderedList: boolean;
-  foreColor: string;
-  hiliteColor: string;
+interface OutlineHeading {
+  id: string;
+  level: 1 | 2 | 3;
+  text: string;
+  pageNumber: number;
+  el: HTMLElement;
 }
 
-const BLOCK_STYLE_OPTIONS: { value: BlockStyleValue; label: string }[] = [
-  { value: "p", label: "Normal" },
-  { value: "h1", label: "Título 1" },
-  { value: "h2", label: "Título 2" },
-  { value: "h3", label: "Título 3" },
-];
+const PAGE_GAP_PX = 28;
+const DRAFT_KEY = "lector-local-pdf:word-draft-v4";
 
 const FONT_FAMILIES = [
-  "Arial",
-  "Georgia",
   "Times New Roman",
+  "Georgia",
+  "Arial",
   "Calibri",
   "Verdana",
   "Courier New",
 ] as const;
 
-const FONT_SIZES: { value: string; label: string }[] = [
-  { value: "1", label: "10px" },
-  { value: "2", label: "12px" },
-  { value: "3", label: "16px" },
-  { value: "4", label: "18px" },
-  { value: "5", label: "24px" },
-  { value: "6", label: "28px" },
-  { value: "7", label: "32px" },
-];
-
-const TEXT_COLOR_PRESETS = [
-  { label: "Negro", value: "#1a1b21" },
-  { label: "Índigo", value: "#20398f" },
-  { label: "Azul", value: "#2563eb" },
-  { label: "Rojo", value: "#dc2626" },
-  { label: "Verde", value: "#16a34a" },
-  { label: "Gris", value: "#64748b" },
+const LINE_SPACINGS = [
+  { value: "1.0", label: "1.0 (Sencillo)" },
+  { value: "1.15", label: "1.15 (Estándar)" },
+  { value: "1.5", label: "1.5 (Medio)" },
+  { value: "2.0", label: "2.0 (Doble APA)" },
 ] as const;
 
-const HIGHLIGHT_PRESETS = [
-  { label: "Amarillo", value: "#fef08a" },
-  { label: "Verde", value: "#bbf7d0" },
-  { label: "Azul", value: "#bfdbfe" },
-  { label: "Rosa", value: "#fbcfe8" },
-  { label: "Sin color", value: "transparent" },
-] as const;
-
-const INITIAL_TOOLBAR_STATE: ToolbarState = {
-  blockStyle: "p",
-  fontName: "Arial",
-  fontSize: "3",
-  bold: false,
-  italic: false,
-  underline: false,
-  strikeThrough: false,
-  align: "left",
-  unorderedList: false,
-  orderedList: false,
-  foreColor: "#1a1b21",
-  hiliteColor: "transparent",
-};
-
-function normalizeBlockTag(raw: string): BlockStyleValue {
-  const clean = raw.replace(/[<>]/g, "").trim().toLowerCase();
-  if (clean === "h1" || clean === "h2" || clean === "h3") {
-    return clean;
-  }
-  return "p";
-}
-
-function normalizeFontFamily(raw: string): string {
-  const cleaned = raw.replace(/['"]/g, "").split(",")[0]?.trim() ?? "";
-  const match = FONT_FAMILIES.find(
-    (font) => font.toLowerCase() === cleaned.toLowerCase()
-  );
-  return match ?? "Arial";
+function sanitizeHtmlForExport(el: HTMLElement): string {
+  const clone = el.cloneNode(true) as HTMLElement;
+  // Remove layout-only page push margins before exporting
+  clone.querySelectorAll<HTMLElement>("[data-page-pushed]").forEach((node) => {
+    node.style.marginTop = "";
+    node.removeAttribute("data-page-pushed");
+  });
+  return clone.innerHTML;
 }
 
 export function WordSheetEditor({
-  initialTitle = "Documento sin título",
+  initialTitle = "Documento nuevo",
   initialHtml = "",
   onClose,
   onSaveAsPdf,
   onExportDocx,
   isExporting = false,
 }: WordSheetEditorProps) {
+  const editorRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const layoutMenuRef = useRef<HTMLDivElement | null>(null);
+  const tplMenuRef = useRef<HTMLDivElement | null>(null);
+  const paginateTimerRef = useRef<number | null>(null);
+
   const [title, setTitle] = useState(initialTitle);
-  const [toolbar, setToolbar] = useState<ToolbarState>(INITIAL_TOOLBAR_STATE);
+  const [paperSize, setPaperSize] = useState<PaperSizeId>("letter");
+  const [orientation, setOrientation] = useState<PageOrientation>("portrait");
+  const [customWidthCm, setCustomWidthCm] = useState(21.59);
+  const [customHeightCm, setCustomHeightCm] = useState(27.94);
+  const [marginPreset, setMarginPreset] = useState<MarginPresetId>("normal");
+  const [lineSpacing, setLineSpacing] = useState("1.5");
+  const [fontName, setFontName] = useState("Times New Roman");
+
+  const [headerText, setHeaderText] = useState("");
+  const [footerText, setFooterText] = useState("");
+  const [showPageNumbers, setShowPageNumbers] = useState(true);
+  const [differentFirstPage, setDifferentFirstPage] = useState(false);
+
+  const [layoutOpen, setLayoutOpen] = useState(false);
+  const [tplOpen, setTplOpen] = useState(false);
+  const [coverOpen, setCoverOpen] = useState(false);
+  const [outlineOpen, setOutlineOpen] = useState(false);
+
+  const [pageCount, setPageCount] = useState(1);
+  const [currentPage, setCurrentPage] = useState(1);
   const [wordCount, setWordCount] = useState(0);
   const [charCount, setCharCount] = useState(0);
-  const [isEmpty, setIsEmpty] = useState(true);
-  const [showPageNumbers, setShowPageNumbers] = useState(true);
-  const [tocNotice, setTocNotice] = useState<string | null>(null);
-  const [openMenu, setOpenMenu] = useState<"color" | "highlight" | null>(null);
+  const [isEmpty, setIsEmpty] = useState(!initialHtml);
+  const [outline, setOutline] = useState<OutlineHeading[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
 
-  const editorRef = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const savedRangeRef = useRef<Range | null>(null);
-  const colorMenuRef = useRef<HTMLDivElement>(null);
-  const highlightMenuRef = useRef<HTMLDivElement>(null);
+  // Cover page form state
+  const [coverForm, setCoverForm] = useState({
+    title: "",
+    subtitle: "",
+    author: "",
+    institution: "",
+    course: "",
+    professor: "",
+    date: new Date().toLocaleDateString("es", {
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    }),
+  });
+
+  const showToast = useCallback((msg: string) => {
+    setNotice(msg);
+    window.setTimeout(() => {
+      setNotice((prev) => (prev === msg ? null : prev));
+    }, 3200);
+  }, []);
+
+  const dims = useMemo(
+    () => resolvePageDimensions(paperSize, orientation, customWidthCm, customHeightCm),
+    [paperSize, orientation, customWidthCm, customHeightCm]
+  );
+
+  const margins = MARGIN_PRESETS[marginPreset].marginsPx;
+  const pageHeight = dims.heightPx;
+  const pageStride = pageHeight + PAGE_GAP_PX;
+  const printableHeight = Math.max(120, pageHeight - margins.top - margins.bottom);
+
+  // Real Enfoque A hybrid pagination: pushes blocks cleanly across physical page gaps
+  const recalculatePagination = useCallback(() => {
+    const el = editorRef.current;
+    if (!el) return;
+
+    // 1. Reset previous auto-push margins so measurement is deterministic
+    const blocks = Array.from(el.children) as HTMLElement[];
+    for (const block of blocks) {
+      if (block.hasAttribute("data-page-pushed")) {
+        block.style.marginTop = "";
+        block.removeAttribute("data-page-pushed");
+      }
+    }
+
+    // 2. Walk blocks top-to-bottom and push any block crossing the page bottom margin
+    //    or after an explicit [data-page-break="true"] onto the start of the next sheet.
+    const editorRect = el.getBoundingClientRect();
+    let maxPageIndex = 0;
+
+    for (let i = 0; i < blocks.length; i++) {
+      const block = blocks[i];
+      const isBreak = block.getAttribute("data-page-break") === "true";
+
+      const rect = block.getBoundingClientRect();
+      const topInEditor = rect.top - editorRect.top;
+      const bottomInEditor = rect.bottom - editorRect.top;
+
+      let pageIdx = Math.max(0, Math.floor(topInEditor / pageStride));
+      const yOnPage = topInEditor - pageIdx * pageStride;
+      const usableBottom = margins.top + printableHeight;
+
+      if (isBreak) {
+        // Push the next sibling block cleanly onto the top margin of the NEXT physical sheet
+        const nextBlock = blocks[i + 1];
+        if (nextBlock) {
+          const nextPageTop = (pageIdx + 1) * pageStride + margins.top;
+          const nextRect = nextBlock.getBoundingClientRect();
+          const nextTopInEditor = nextRect.top - editorRect.top;
+          const delta = Math.max(0, Math.ceil(nextPageTop - nextTopInEditor));
+          if (delta > 0) {
+            nextBlock.style.marginTop = `${delta}px`;
+            nextBlock.setAttribute("data-page-pushed", "true");
+          }
+          maxPageIndex = Math.max(maxPageIndex, pageIdx + 1);
+        }
+        continue;
+      }
+
+      // If block starts in the footer/gap region or crosses the bottom printable boundary
+      const blockHeight = rect.height;
+      const crossesBottom =
+        yOnPage < usableBottom &&
+        topInEditor - pageIdx * pageStride + blockHeight > usableBottom &&
+        blockHeight < printableHeight * 0.92;
+      const insideGapOrMargin = yOnPage >= usableBottom || yOnPage < margins.top - 2;
+
+      if (crossesBottom || insideGapOrMargin) {
+        const targetPage = yOnPage < margins.top - 2 ? pageIdx : pageIdx + 1;
+        const targetTop = targetPage * pageStride + margins.top;
+        const shift = Math.ceil(targetTop - topInEditor);
+        if (shift > 0) {
+          block.style.marginTop = `${shift}px`;
+          block.setAttribute("data-page-pushed", "true");
+          pageIdx = targetPage;
+        }
+      }
+
+      const finalPageIdx = Math.max(
+        pageIdx,
+        Math.floor(Math.max(0, bottomInEditor - 4) / pageStride)
+      );
+      if (finalPageIdx > maxPageIndex) maxPageIndex = finalPageIdx;
+    }
+
+    const nextPageCount = Math.max(1, maxPageIndex + 1);
+    setPageCount(nextPageCount);
+
+    // 3. Extract live headings outline with accurate physical page numbers
+    const headings = Array.from(el.querySelectorAll("h1, h2, h3")).filter(
+      (h) => (h.textContent ?? "").trim().length > 0
+    ) as HTMLElement[];
+
+    setOutline(
+      headings.map((h, idx) => {
+        const hRect = h.getBoundingClientRect();
+        const relTop = Math.max(0, hRect.top - editorRect.top);
+        const pg = Math.max(1, Math.floor(relTop / pageStride) + 1);
+        const tag = h.tagName.toLowerCase();
+        return {
+          id: `heading-${idx}`,
+          level: tag === "h1" ? 1 : tag === "h2" ? 2 : 3,
+          text: (h.textContent ?? "").trim(),
+          pageNumber: Math.min(pg, nextPageCount),
+          el: h,
+        };
+      })
+    );
+  }, [margins.top, pageStride, printableHeight]);
+
+  const schedulePaginate = useCallback(() => {
+    if (paginateTimerRef.current) window.clearTimeout(paginateTimerRef.current);
+    paginateTimerRef.current = window.setTimeout(() => {
+      recalculatePagination();
+    }, 60);
+  }, [recalculatePagination]);
 
   const updateCounts = useCallback(() => {
     const el = editorRef.current;
     if (!el) return;
-
-    const rawText = (el.innerText ?? el.textContent ?? "").replace(/\u200B/g, "");
-    const trimmed = rawText.trim();
-    const words = trimmed ? trimmed.split(/\s+/).filter(Boolean).length : 0;
-    const chars = rawText.replace(/\r?\n/g, "").length;
-    const hasRichElements = Boolean(el.querySelector("img, table, hr"));
-
-    setWordCount(words);
-    setCharCount(chars);
-    setIsEmpty(trimmed.length === 0 && !hasRichElements);
+    const text = (el.innerText ?? "").replace(/\u00a0/g, " ").trim();
+    setIsEmpty(text.length === 0 && !el.querySelector("img, table, [data-page-break]"));
+    setWordCount(text ? text.split(/\s+/).length : 0);
+    setCharCount(text.length);
   }, []);
 
-  const saveSelection = useCallback(() => {
-    const el = editorRef.current;
-    const sel = window.getSelection();
-    if (!el || !sel || sel.rangeCount === 0) return;
-
-    const range = sel.getRangeAt(0);
-    if (el.contains(range.commonAncestorContainer)) {
-      savedRangeRef.current = range.cloneRange();
-    }
-  }, []);
-
-  const restoreSelection = useCallback(() => {
-    const el = editorRef.current;
-    if (!el) return;
-    el.focus({ preventScroll: true });
-
-    const sel = window.getSelection();
-    if (!sel) return;
-
-    if (
-      savedRangeRef.current &&
-      el.contains(savedRangeRef.current.commonAncestorContainer)
-    ) {
-      sel.removeAllRanges();
-      sel.addRange(savedRangeRef.current);
-      return;
-    }
-
-    if (sel.rangeCount === 0 || !el.contains(sel.anchorNode)) {
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      range.collapse(false);
-      sel.removeAllRanges();
-      sel.addRange(range);
-      savedRangeRef.current = range.cloneRange();
-    }
-  }, []);
-
-  const syncToolbarState = useCallback(() => {
-    const el = editorRef.current;
-    const sel = window.getSelection();
-    if (!el || !sel || sel.rangeCount === 0) return;
-    if (!el.contains(sel.anchorNode)) return;
-
-    try {
-      const align: ToolbarState["align"] = document.queryCommandState("justifyCenter")
-        ? "center"
-        : document.queryCommandState("justifyRight")
-        ? "right"
-        : document.queryCommandState("justifyFull")
-        ? "justify"
-        : "left";
-
-      const rawBlock = String(document.queryCommandValue("formatBlock") || "p");
-      const rawFont = String(document.queryCommandValue("fontName") || "Arial");
-      const rawSize = String(document.queryCommandValue("fontSize") || "3");
-      const validSize = FONT_SIZES.some((s) => s.value === rawSize) ? rawSize : "3";
-
-      setToolbar((prev) => ({
-        ...prev,
-        blockStyle: normalizeBlockTag(rawBlock),
-        fontName: normalizeFontFamily(rawFont),
-        fontSize: validSize,
-        bold: document.queryCommandState("bold"),
-        italic: document.queryCommandState("italic"),
-        underline: document.queryCommandState("underline"),
-        strikeThrough: document.queryCommandState("strikeThrough"),
-        align,
-        unorderedList: document.queryCommandState("insertUnorderedList"),
-        orderedList: document.queryCommandState("insertOrderedList"),
-      }));
-    } catch {
-      // Ignore queryCommand errors in unsupported browser edge cases
-    }
-  }, []);
-
+  // Initialize content once
   useEffect(() => {
     const el = editorRef.current;
     if (!el) return;
-
-    el.innerHTML = initialHtml.trim() ? initialHtml : "<p><br></p>";
-    try {
-      document.execCommand("defaultParagraphSeparator", false, "p");
-    } catch {
-      // Ignore if unsupported
-    }
+    el.innerHTML = initialHtml && initialHtml.trim() ? initialHtml : "<p><br></p>";
     updateCounts();
-  }, [initialHtml, updateCounts]);
+    schedulePaginate();
+  }, [initialHtml, schedulePaginate, updateCounts]);
 
+  // Re-paginate whenever page size, orientation, margins, font or line spacing change
   useEffect(() => {
-    const handleSelectionChange = () => {
-      saveSelection();
-      syncToolbarState();
-    };
+    schedulePaginate();
+  }, [dims, margins, lineSpacing, fontName, schedulePaginate]);
 
-    document.addEventListener("selectionchange", handleSelectionChange);
-    return () => {
-      document.removeEventListener("selectionchange", handleSelectionChange);
-    };
-  }, [saveSelection, syncToolbarState]);
-
+  // Close popovers on outside click
   useEffect(() => {
-    if (!openMenu) return;
-
-    const handlePointerDown = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (
-        openMenu === "color" &&
-        colorMenuRef.current &&
-        !colorMenuRef.current.contains(target)
-      ) {
-        setOpenMenu(null);
+    const onDown = (e: MouseEvent) => {
+      if (layoutMenuRef.current && !layoutMenuRef.current.contains(e.target as Node)) {
+        setLayoutOpen(false);
       }
-      if (
-        openMenu === "highlight" &&
-        highlightMenuRef.current &&
-        !highlightMenuRef.current.contains(target)
-      ) {
-        setOpenMenu(null);
+      if (tplMenuRef.current && !tplMenuRef.current.contains(e.target as Node)) {
+        setTplOpen(false);
       }
     };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, []);
 
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpenMenu(null);
-      }
-    };
-
-    document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [openMenu]);
-
-  const execFormatCommand = useCallback(
-    (command: string, value?: string) => {
-      restoreSelection();
+  // Quiet local autosave draft (never blocks UI)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
       try {
-        document.execCommand(command, false, value);
+        const el = editorRef.current;
+        if (!el) return;
+        window.localStorage.setItem(
+          DRAFT_KEY,
+          JSON.stringify({
+            title,
+            paperSize,
+            orientation,
+            marginPreset,
+            lineSpacing,
+            savedAt: Date.now(),
+          })
+        );
       } catch {
-        // Ignore command failures
+        // Ignore quota errors
       }
-      saveSelection();
-      syncToolbarState();
-      updateCounts();
-    },
-    [restoreSelection, saveSelection, syncToolbarState, updateCounts]
-  );
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [title, paperSize, orientation, marginPreset, lineSpacing, wordCount]);
 
-  const handleBlockStyleChange = (nextStyle: BlockStyleValue) => {
-    execFormatCommand("formatBlock", `<${nextStyle}>`);
-    setToolbar((prev) => ({ ...prev, blockStyle: nextStyle }));
+  const exec = (cmd: string, value?: string) => {
+    editorRef.current?.focus();
+    document.execCommand(cmd, false, value);
+    updateCounts();
+    schedulePaginate();
   };
 
-  const handleFontNameChange = (font: string) => {
-    execFormatCommand("fontName", font);
-    setToolbar((prev) => ({ ...prev, fontName: font }));
+  const handleInsertPageBreak = () => {
+    editorRef.current?.focus();
+    document.execCommand("insertHTML", false, `${PAGE_BREAK_HTML}<p><br></p>`);
+    updateCounts();
+    schedulePaginate();
+    showToast("Salto de página insertado (Ctrl+Enter).");
   };
-
-  const handleFontSizeChange = (size: string) => {
-    execFormatCommand("fontSize", size);
-    setToolbar((prev) => ({ ...prev, fontSize: size }));
-  };
-
-  const handleTextColor = (color: string) => {
-    execFormatCommand("foreColor", color);
-    setToolbar((prev) => ({ ...prev, foreColor: color }));
-    setOpenMenu(null);
-  };
-
-  const handleHighlightColor = (color: string) => {
-    restoreSelection();
-    try {
-      const ok = document.execCommand("hiliteColor", false, color);
-      if (!ok) {
-        document.execCommand("backColor", false, color);
-      }
-    } catch {
-      try {
-        document.execCommand("backColor", false, color);
-      } catch {
-        // Ignore
-      }
-    }
-    saveSelection();
-    syncToolbarState();
-    setToolbar((prev) => ({ ...prev, hiliteColor: color }));
-    setOpenMenu(null);
-  };
-
-  const insertHtmlAtCursor = useCallback(
-    (html: string) => {
-      restoreSelection();
-      let inserted = false;
-      try {
-        inserted = document.execCommand("insertHTML", false, html);
-      } catch {
-        inserted = false;
-      }
-
-      if (!inserted && editorRef.current) {
-        const sel = window.getSelection();
-        if (sel && sel.rangeCount > 0) {
-          const range = sel.getRangeAt(0);
-          range.deleteContents();
-          const fragment = range.createContextualFragment(html);
-          const lastChild = fragment.lastChild;
-          range.insertNode(fragment);
-          if (lastChild) {
-            const nextRange = document.createRange();
-            nextRange.setStartAfter(lastChild);
-            nextRange.collapse(true);
-            sel.removeAllRanges();
-            sel.addRange(nextRange);
-          }
-        } else {
-          editorRef.current.insertAdjacentHTML("beforeend", html);
-        }
-      }
-
-      saveSelection();
-      updateCounts();
-    },
-    [restoreSelection, saveSelection, updateCounts]
-  );
 
   const handleInsertTable = () => {
-    const tableHtml =
-      `<table><tbody>` +
-      `<tr><td><br></td><td><br></td><td><br></td></tr>` +
-      `<tr><td><br></td><td><br></td><td><br></td></tr>` +
-      `<tr><td><br></td><td><br></td><td><br></td></tr>` +
-      `</tbody></table><p><br></p>`;
-    insertHtmlAtCursor(tableHtml);
+    const html = `<table><tbody>
+      <tr><td><strong>Encabezado 1</strong></td><td><strong>Encabezado 2</strong></td><td><strong>Encabezado 3</strong></td></tr>
+      <tr><td>Dato</td><td>Dato</td><td>Dato</td></tr>
+      <tr><td>Dato</td><td>Dato</td><td>Dato</td></tr>
+    </tbody></table><p><br></p>`;
+    editorRef.current?.focus();
+    document.execCommand("insertHTML", false, html);
+    updateCounts();
+    schedulePaginate();
   };
 
-  const handleImageFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
+  const handleInsertImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
-
     const reader = new FileReader();
     reader.onload = () => {
-      const dataUrl = typeof reader.result === "string" ? reader.result : "";
-      if (!dataUrl) return;
-      const safeAlt = file.name.replace(/"/g, "&quot;");
-      insertHtmlAtCursor(
-        `<p><img src="${dataUrl}" alt="${safeAlt}" /></p><p><br></p>`
-      );
+      if (typeof reader.result === "string") {
+        editorRef.current?.focus();
+        document.execCommand(
+          "insertHTML",
+          false,
+          `<img src="${reader.result}" alt="Imagen insertada" /><p><br></p>`
+        );
+        updateCounts();
+        schedulePaginate();
+      }
     };
     reader.readAsDataURL(file);
-  };
-
-  const handleEditorKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== "Tab") return;
-
-    const sel = window.getSelection();
-    const anchorNode = sel?.anchorNode ?? null;
-    const anchorEl =
-      anchorNode instanceof HTMLElement ? anchorNode : anchorNode?.parentElement;
-    const currentCell = anchorEl?.closest("td, th") as HTMLTableCellElement | null;
-
-    if (currentCell) {
-      event.preventDefault();
-      const table = currentCell.closest("table");
-      if (!table) return;
-      const cells = Array.from(table.querySelectorAll("td, th"));
-      const idx = cells.indexOf(currentCell);
-      const nextIdx = event.shiftKey ? idx - 1 : idx + 1;
-      const targetCell = cells[nextIdx];
-      if (targetCell && sel) {
-        const range = document.createRange();
-        range.selectNodeContents(targetCell);
-        range.collapse(true);
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
-      return;
-    }
-
-    if (anchorEl?.closest("ul, ol")) {
-      event.preventDefault();
-      execFormatCommand(event.shiftKey ? "outdent" : "indent");
-      return;
-    }
-
-    event.preventDefault();
-    execFormatCommand("insertText", "\u00a0\u00a0\u00a0\u00a0");
-  };
-
-  const handleEditorInput = () => {
-    const el = editorRef.current;
-    if (el && el.innerHTML === "") {
-      el.innerHTML = "<p><br></p>";
-      const sel = window.getSelection();
-      if (sel) {
-        const range = document.createRange();
-        range.selectNodeContents(el.firstChild ?? el);
-        range.collapse(true);
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
-    }
-    saveSelection();
-    updateCounts();
   };
 
   const handleInsertToc = () => {
     const el = editorRef.current;
     if (!el) return;
 
-    const existingToc = el.querySelector('[data-toc-generated="true"]');
-    if (existingToc) {
-      existingToc.remove();
-    }
+    const existing = el.querySelector('[data-toc-generated="true"]');
+    if (existing) existing.remove();
+
+    recalculatePagination();
 
     const headings = Array.from(el.querySelectorAll("h1, h2, h3")).filter(
       (h) => (h.textContent ?? "").trim().length > 0
     );
-
     if (headings.length === 0) {
-      setTocNotice(
-        "Primero usa los estilos Título 1, Título 2 o Título 3 en algún párrafo."
-      );
-      window.setTimeout(() => setTocNotice(null), 3500);
+      showToast("Usa Título 1, Título 2 o Título 3 primero para generar la tabla.");
       return;
     }
 
-    const pageHeightPx = 1056;
     const editorTop = el.getBoundingClientRect().top;
-
-    const linesHtml = headings
+    const rows = headings
       .map((h) => {
         const tag = h.tagName.toLowerCase();
         const indent = tag === "h1" ? 0 : tag === "h2" ? 18 : 34;
-        const text = (h.textContent ?? "")
+        const txt = (h.textContent ?? "")
           .trim()
           .replace(/&/g, "&amp;")
           .replace(/</g, "&lt;")
           .replace(/>/g, "&gt;");
         const relTop = Math.max(0, h.getBoundingClientRect().top - editorTop);
-        const estPage = Math.max(1, Math.floor(relTop / pageHeightPx) + 1);
-        const weight = tag === "h1" ? "font-weight:600;" : "font-weight:400;";
-        return `<p style="margin:2px 0;padding-left:${indent}px;${weight}">${text} ......................... ${estPage}</p>`;
+        const pg = Math.max(1, Math.floor(relTop / pageStride) + 1);
+        const fw = tag === "h1" ? "font-weight:600;" : "font-weight:400;";
+        return `<p style="margin:3px 0;padding-left:${indent}px;${fw}display:flex;justify-content:space-between;gap:8px;"><span>${txt}</span><span>${pg}</span></p>`;
       })
       .join("");
 
-    const tocContainer = document.createElement("div");
-    tocContainer.setAttribute("data-toc-generated", "true");
-    tocContainer.setAttribute(
+    const toc = document.createElement("div");
+    toc.setAttribute("data-toc-generated", "true");
+    toc.setAttribute(
       "style",
       "margin:0 0 20px 0;padding:14px 18px;border:1px solid #d6d6e3;border-radius:8px;background:#f7f6fb;"
     );
-    tocContainer.innerHTML = `<h2 style="margin:0 0 8px 0;color:#20398f;">Tabla de contenido</h2>${linesHtml}`;
-
-    el.insertBefore(tocContainer, el.firstChild);
+    toc.innerHTML = `<h2 style="margin:0 0 10px 0;color:#20398f;">Tabla de contenido</h2>${rows}`;
+    el.insertBefore(toc, el.firstChild);
     updateCounts();
-    setTocNotice(`Tabla de contenido actualizada (${headings.length} títulos).`);
-    window.setTimeout(() => setTocNotice(null), 3000);
+    schedulePaginate();
+    showToast(`Tabla de contenido generada con páginas reales (${headings.length} títulos).`);
   };
 
-  const getDocumentSnapshot = () => {
-    const resolvedTitle = title.trim() || "Documento sin título";
-    const resolvedHtml = editorRef.current?.innerHTML ?? "";
-    return { resolvedTitle, resolvedHtml };
+  const handleApplyApa7 = () => {
+    setPaperSize("letter");
+    setOrientation("portrait");
+    setMarginPreset("normal");
+    setLineSpacing("2.0");
+    setFontName("Times New Roman");
+    setDifferentFirstPage(true);
+    setShowPageNumbers(true);
+    setLayoutOpen(false);
+    showToast("Formato APA 7 aplicado (Carta, márgenes 2.54 cm, interlineado 2.0).");
   };
 
-  const toolbarBtnClass = (active = false) =>
-    `motion-state inline-flex h-8 w-8 items-center justify-center rounded-md border text-xs cursor-pointer ${
-      active
-        ? "border-primary bg-primary/10 text-primary"
-        : "border-transparent text-on-surface hover:bg-surface-container-low hover:border-outline-variant/60"
-    }`;
+  const handleLoadTemplate = (tplId: WordTemplateId) => {
+    const tpl = WORD_TEMPLATES[tplId];
+    if (!tpl || !editorRef.current) return;
+    editorRef.current.innerHTML = tpl.html || "<p><br></p>";
+    if (tplId === "apa7") {
+      handleApplyApa7();
+    }
+    setTplOpen(false);
+    updateCounts();
+    schedulePaginate();
+    showToast(`Plantilla "${tpl.name}" cargada.`);
+  };
+
+  const handleInsertCover = () => {
+    const el = editorRef.current;
+    if (!el) return;
+    const html = buildCoverPageHtml(coverForm);
+    el.insertAdjacentHTML("afterbegin", html);
+    setDifferentFirstPage(true);
+    setCoverOpen(false);
+    updateCounts();
+    schedulePaginate();
+    showToast("Portada académica insertada al inicio del documento.");
+  };
+
+  const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      handleInsertPageBreak();
+    }
+  };
+
+  const handleScroll = (e: React.UIEvent<HTMLElement>) => {
+    const scrollTop = e.currentTarget.scrollTop;
+    const idx = Math.min(pageCount, Math.max(1, Math.floor((scrollTop + 120) / pageStride) + 1));
+    setCurrentPage(idx);
+  };
+
+  const exportWithCleanHtml = (fn: (t: string, h: string) => void) => {
+    const el = editorRef.current;
+    const clean = el ? sanitizeHtmlForExport(el) : "";
+    fn(title.trim() || "Documento sin título", clean);
+  };
+
+  const totalCanvasHeight = pageCount * pageHeight + (pageCount - 1) * PAGE_GAP_PX;
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-surface-container-low text-on-surface">
-      {/* Document top bar */}
-      <header className="word-editor-chrome shrink-0 border-b border-outline-variant bg-surface-container-lowest px-3 py-2 sm:px-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            {onClose && (
-              <button
-                type="button"
-                onClick={onClose}
-                className="motion-state inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-outline-variant px-2.5 text-xs font-medium text-on-surface hover:border-primary hover:text-primary cursor-pointer"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                <span>Volver</span>
-              </button>
-            )}
-
-            <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md border border-transparent px-1.5 py-0.5 focus-within:border-outline-variant focus-within:bg-surface-container-low/50">
-              <FileText className="h-4 w-4 shrink-0 text-primary" />
-              <input
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                aria-label="Nombre del documento"
-                placeholder="Documento sin título"
-                className="w-full max-w-xs bg-transparent font-display text-sm font-semibold text-on-surface outline-none placeholder:text-on-surface-variant/60 sm:text-base"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
+      {/* Top document header bar */}
+      <header className="word-editor-chrome shrink-0 h-12 border-b border-outline-variant bg-surface-container-lowest px-3 flex items-center justify-between gap-2 z-30">
+        <div className="flex items-center gap-2 min-w-0">
+          {onClose && (
             <button
               type="button"
-              onClick={() => window.print()}
-              title="Imprimir"
-              className="motion-state inline-flex h-8 items-center gap-1.5 rounded-md border border-outline-variant bg-surface-container-lowest px-2.5 text-xs font-medium text-on-surface hover:border-primary hover:text-primary cursor-pointer"
+              onClick={onClose}
+              className="motion-state inline-flex h-8 items-center gap-1 rounded-md px-2 text-xs font-medium text-on-surface-variant hover:bg-surface-container hover:text-on-surface cursor-pointer"
             >
-              <Printer className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">Imprimir</span>
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Volver</span>
             </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setOutlineOpen((v) => !v)}
+            title="Esquema del documento"
+            aria-label="Esquema del documento"
+            className={`motion-state inline-flex h-8 w-8 items-center justify-center rounded-md cursor-pointer ${
+              outlineOpen
+                ? "bg-secondary-container text-primary"
+                : "text-on-surface-variant hover:bg-surface-container"
+            }`}
+          >
+            <PanelLeft className="h-4 w-4" />
+          </button>
+          <FileText className="h-4 w-4 text-primary shrink-0 hidden sm:block" />
+          <input
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            aria-label="Nombre del documento"
+            className="min-w-0 w-36 sm:w-56 rounded-md border border-transparent bg-transparent px-1.5 py-1 text-sm font-medium text-on-surface hover:border-outline-variant focus:border-primary focus:outline-none"
+          />
+          <span className="hidden xl:inline-flex items-center gap-1 text-[11px] text-on-surface-variant whitespace-nowrap">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#1B7A4B]" />
+            Guardado localmente
+          </span>
+        </div>
 
-            <button
-              type="button"
-              disabled={isExporting}
-              onClick={() => {
-                const { resolvedTitle, resolvedHtml } = getDocumentSnapshot();
-                onExportDocx(resolvedTitle, resolvedHtml);
-              }}
-              className="motion-state inline-flex h-8 items-center gap-1.5 rounded-md border border-outline-variant bg-surface-container-lowest px-3 text-xs font-medium text-on-surface hover:border-primary hover:text-primary disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-            >
-              {isExporting ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <FileDown className="h-3.5 w-3.5" />
-              )}
-              <span>Descargar .docx</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={isExporting}
-              onClick={() => {
-                const { resolvedTitle, resolvedHtml } = getDocumentSnapshot();
-                onSaveAsPdf(resolvedTitle, resolvedHtml);
-              }}
-              className="motion-state inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-on-primary hover:opacity-92 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-            >
-              {isExporting ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <FileOutput className="h-3.5 w-3.5" />
-              )}
-              <span>Guardar como PDF</span>
-            </button>
-          </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => window.print()}
+            title="Imprimir"
+            className="motion-state hidden md:inline-flex h-8 w-8 items-center justify-center rounded-md text-on-surface-variant hover:bg-surface-container hover:text-on-surface cursor-pointer"
+          >
+            <Printer className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={() => exportWithCleanHtml(onExportDocx)}
+            className="motion-state inline-flex h-8 items-center gap-1.5 rounded-md border border-outline-variant bg-surface-container-low px-2.5 text-xs font-medium text-on-surface hover:border-primary hover:text-primary cursor-pointer disabled:opacity-50"
+          >
+            {isExporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileDown className="h-3.5 w-3.5 text-primary" />}
+            <span className="hidden sm:inline">Descargar .docx</span>
+          </button>
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={() => exportWithCleanHtml(onSaveAsPdf)}
+            className="motion-state inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-on-primary hover:opacity-95 cursor-pointer disabled:opacity-50"
+          >
+            <FileOutput className="h-3.5 w-3.5" />
+            <span>Guardar PDF</span>
+          </button>
         </div>
       </header>
 
-      {/* Word-style formatting ribbon */}
-      <div
-        role="toolbar"
-        aria-label="Herramientas de formato"
-        className="word-editor-chrome shrink-0 border-b border-outline-variant bg-surface-container-lowest px-3 py-1.5 sm:px-5"
-      >
-        <div className="flex flex-wrap items-center gap-1">
-          {/* Undo / Redo */}
-          <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => execFormatCommand("undo")}
-              title="Deshacer (Ctrl+Z)"
-              aria-label="Deshacer"
-              className={toolbarBtnClass(false)}
-            >
-              <Undo2 className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => execFormatCommand("redo")}
-              title="Rehacer (Ctrl+Y)"
-              aria-label="Rehacer"
-              className={toolbarBtnClass(false)}
-            >
-              <Redo2 className="h-4 w-4" />
-            </button>
-          </div>
+      {/* Calm, clean formatting ribbon */}
+      <div className="word-editor-chrome shrink-0 border-b border-outline-variant/80 bg-surface-container-low px-3 py-1.5 flex flex-wrap items-center justify-center gap-1 z-20">
+        {/* Undo / Redo */}
+        <IconBtn title="Deshacer" onClick={() => exec("undo")}><Undo2 className="h-3.5 w-3.5" /></IconBtn>
+        <IconBtn title="Rehacer" onClick={() => exec("redo")}><Redo2 className="h-3.5 w-3.5" /></IconBtn>
+        <Sep />
 
-          <span className="mx-1 h-5 w-px bg-outline-variant/80" />
+        {/* Heading style */}
+        <select
+          defaultValue="p"
+          onChange={(e) => exec("formatBlock", e.target.value)}
+          aria-label="Estilo de párrafo"
+          className="h-7 rounded-md border border-outline-variant bg-surface-container-lowest px-2 text-xs text-on-surface focus:outline-none focus:ring-1 focus:ring-primary"
+        >
+          <option value="p">Normal</option>
+          <option value="h1">Título 1</option>
+          <option value="h2">Título 2</option>
+          <option value="h3">Título 3</option>
+        </select>
 
-          {/* Style, Font Family, Font Size */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <select
-              aria-label="Estilo de párrafo"
-              value={toolbar.blockStyle}
-              onMouseDown={saveSelection}
-              onChange={(e) =>
-                handleBlockStyleChange(e.target.value as BlockStyleValue)
-              }
-              className="motion-state h-8 rounded-md border border-outline-variant bg-surface-container-lowest px-2 text-xs font-medium text-on-surface outline-none focus:border-primary cursor-pointer"
-            >
-              {BLOCK_STYLE_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
+        {/* Font */}
+        <select
+          value={fontName}
+          onChange={(e) => {
+            setFontName(e.target.value);
+            exec("fontName", e.target.value);
+          }}
+          aria-label="Fuente"
+          className="h-7 rounded-md border border-outline-variant bg-surface-container-lowest px-2 text-xs text-on-surface focus:outline-none focus:ring-1 focus:ring-primary max-w-[132px]"
+        >
+          {FONT_FAMILIES.map((f) => (
+            <option key={f} value={f}>{f}</option>
+          ))}
+        </select>
+
+        <Sep />
+        <IconBtn title="Negrita (Ctrl+B)" onClick={() => exec("bold")}><Bold className="h-3.5 w-3.5" /></IconBtn>
+        <IconBtn title="Cursiva (Ctrl+I)" onClick={() => exec("italic")}><Italic className="h-3.5 w-3.5" /></IconBtn>
+        <IconBtn title="Subrayado (Ctrl+U)" onClick={() => exec("underline")}><Underline className="h-3.5 w-3.5" /></IconBtn>
+        <IconBtn title="Tachado" onClick={() => exec("strikeThrough")}><Strikethrough className="h-3.5 w-3.5" /></IconBtn>
+        <IconBtn title="Resaltar amarillo" onClick={() => exec("hiliteColor", "#FEF08A")}><Highlighter className="h-3.5 w-3.5" /></IconBtn>
+        <Sep />
+        <IconBtn title="Izquierda" onClick={() => exec("justifyLeft")}><AlignLeft className="h-3.5 w-3.5" /></IconBtn>
+        <IconBtn title="Centrar" onClick={() => exec("justifyCenter")}><AlignCenter className="h-3.5 w-3.5" /></IconBtn>
+        <IconBtn title="Derecha" onClick={() => exec("justifyRight")}><AlignRight className="h-3.5 w-3.5" /></IconBtn>
+        <IconBtn title="Justificar" onClick={() => exec("justifyFull")}><AlignJustify className="h-3.5 w-3.5" /></IconBtn>
+        <Sep />
+        <IconBtn title="Lista con viñetas" onClick={() => exec("insertUnorderedList")}><List className="h-3.5 w-3.5" /></IconBtn>
+        <IconBtn title="Lista numerada" onClick={() => exec("insertOrderedList")}><ListOrdered className="h-3.5 w-3.5" /></IconBtn>
+        <IconBtn title="Insertar tabla 3×3" onClick={handleInsertTable}><Table className="h-3.5 w-3.5" /></IconBtn>
+        <IconBtn title="Insertar imagen" onClick={() => fileInputRef.current?.click()}><ImagePlus className="h-3.5 w-3.5" /></IconBtn>
+        <IconBtn title="Salto de página (Ctrl+Enter)" onClick={handleInsertPageBreak}><Scissors className="h-3.5 w-3.5" /></IconBtn>
+        <input ref={fileInputRef} type="file" accept="image/*" onChange={handleInsertImage} className="hidden" />
+
+        <Sep />
+        {/* TOC button */}
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={handleInsertToc}
+          title="Generar Tabla de contenido con páginas reales"
+          className="motion-state inline-flex h-7 items-center gap-1 rounded-md border border-transparent px-2 text-xs font-medium text-on-surface hover:bg-surface-container cursor-pointer"
+        >
+          <ListTree className="h-3.5 w-3.5 text-primary" />
+          <span className="hidden md:inline">Índice</span>
+        </button>
+
+        {/* Templates dropdown */}
+        <div ref={tplMenuRef} className="relative">
+          <button
+            type="button"
+            onClick={() => setTplOpen((v) => !v)}
+            className="motion-state inline-flex h-7 items-center gap-1 rounded-md border border-outline-variant bg-surface-container-lowest px-2 text-xs font-medium text-on-surface hover:border-primary cursor-pointer"
+          >
+            <LayoutTemplate className="h-3.5 w-3.5 text-primary" />
+            <span className="hidden sm:inline">Plantillas</span>
+          </button>
+          {tplOpen && (
+            <div className="surface-enter modal-shadow absolute right-0 top-8.5 z-40 w-60 rounded-xl border border-outline-variant bg-surface-container-lowest p-1.5 text-xs">
+              {Object.values(WORD_TEMPLATES).map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => handleLoadTemplate(tpl.id)}
+                  className="motion-state w-full rounded-lg px-2.5 py-2 text-left hover:bg-surface-container cursor-pointer"
+                >
+                  <p className="font-medium text-on-surface">{tpl.name}</p>
+                  <p className="text-[11px] text-on-surface-variant">{tpl.description}</p>
+                </button>
               ))}
-            </select>
-
-            <select
-              aria-label="Tipo de fuente"
-              value={toolbar.fontName}
-              onMouseDown={saveSelection}
-              onChange={(e) => handleFontNameChange(e.target.value)}
-              className="motion-state h-8 max-w-[140px] rounded-md border border-outline-variant bg-surface-container-lowest px-2 text-xs text-on-surface outline-none focus:border-primary cursor-pointer"
-            >
-              {FONT_FAMILIES.map((font) => (
-                <option key={font} value={font} style={{ fontFamily: font }}>
-                  {font}
-                </option>
-              ))}
-            </select>
-
-            <select
-              aria-label="Tamaño de fuente"
-              value={toolbar.fontSize}
-              onMouseDown={saveSelection}
-              onChange={(e) => handleFontSizeChange(e.target.value)}
-              className="motion-state h-8 rounded-md border border-outline-variant bg-surface-container-lowest px-2 font-mono text-xs tabular-nums text-on-surface outline-none focus:border-primary cursor-pointer"
-            >
-              {FONT_SIZES.map((size) => (
-                <option key={size.value} value={size.value}>
-                  {size.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <span className="mx-1 h-5 w-px bg-outline-variant/80" />
-
-          {/* Bold, Italic, Underline, Strikethrough */}
-          <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => execFormatCommand("bold")}
-              title="Negrita (Ctrl+B)"
-              aria-label="Negrita"
-              aria-pressed={toolbar.bold}
-              className={toolbarBtnClass(toolbar.bold)}
-            >
-              <Bold className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => execFormatCommand("italic")}
-              title="Cursiva (Ctrl+I)"
-              aria-label="Cursiva"
-              aria-pressed={toolbar.italic}
-              className={toolbarBtnClass(toolbar.italic)}
-            >
-              <Italic className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => execFormatCommand("underline")}
-              title="Subrayado (Ctrl+U)"
-              aria-label="Subrayado"
-              aria-pressed={toolbar.underline}
-              className={toolbarBtnClass(toolbar.underline)}
-            >
-              <Underline className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => execFormatCommand("strikeThrough")}
-              title="Tachado"
-              aria-label="Tachado"
-              aria-pressed={toolbar.strikeThrough}
-              className={toolbarBtnClass(toolbar.strikeThrough)}
-            >
-              <Strikethrough className="h-4 w-4" />
-            </button>
-          </div>
-
-          <span className="mx-1 h-5 w-px bg-outline-variant/80" />
-
-          {/* Text Color & Highlighter */}
-          <div className="flex items-center gap-0.5">
-            <div ref={colorMenuRef} className="relative">
+              <div className="my-1 border-t border-outline-variant/60" />
               <button
                 type="button"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  saveSelection();
+                onClick={() => {
+                  setTplOpen(false);
+                  setCoverOpen(true);
                 }}
-                onClick={() =>
-                  setOpenMenu((prev) => (prev === "color" ? null : "color"))
-                }
-                title="Color de texto"
-                aria-label="Color de texto"
-                aria-expanded={openMenu === "color"}
-                className="motion-state inline-flex h-8 items-center gap-0.5 rounded-md border border-transparent px-1.5 text-on-surface hover:bg-surface-container-low hover:border-outline-variant/60 cursor-pointer"
+                className="motion-state w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-left font-medium text-primary hover:bg-surface-container cursor-pointer"
               >
-                <span className="flex flex-col items-center">
-                  <Palette className="h-3.5 w-3.5" />
-                  <span
-                    className="mt-0.5 h-1 w-4 rounded-full"
-                    style={{ backgroundColor: toolbar.foreColor }}
-                  />
-                </span>
-                <ChevronDown className="h-3 w-3 text-on-surface-variant" />
+                <BookMarked className="h-3.5 w-3.5" />
+                Insertar portada académica…
               </button>
+            </div>
+          )}
+        </div>
 
-              {openMenu === "color" && (
-                <div className="modal-shadow absolute left-0 top-full z-30 mt-1.5 w-48 rounded-lg border border-outline-variant bg-surface-container-lowest p-2.5">
-                  <p className="mb-2 text-[11px] font-medium text-on-surface-variant">
-                    Color de texto
-                  </p>
-                  <div className="grid grid-cols-6 gap-1.5">
-                    {TEXT_COLOR_PRESETS.map((preset) => (
-                      <button
-                        key={preset.value}
-                        type="button"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => handleTextColor(preset.value)}
-                        title={preset.label}
-                        aria-label={preset.label}
-                        className="motion-state h-6 w-6 rounded-full border border-outline-variant/80 hover:scale-110 cursor-pointer"
-                        style={{ backgroundColor: preset.value }}
+        {/* Page Layout / Size / Margins / Line Spacing popover */}
+        <div ref={layoutMenuRef} className="relative">
+          <button
+            type="button"
+            onClick={() => setLayoutOpen((v) => !v)}
+            className="motion-state inline-flex h-7 items-center gap-1 rounded-md border border-outline-variant bg-surface-container-lowest px-2 text-xs font-medium text-on-surface hover:border-primary cursor-pointer"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5 text-primary" />
+            <span>Diseño</span>
+          </button>
+
+          {layoutOpen && (
+            <div className="surface-enter modal-shadow absolute right-0 top-8.5 z-40 w-72 rounded-xl border border-outline-variant bg-surface-container-lowest p-3.5 space-y-3 text-xs">
+              <div className="flex items-center justify-between">
+                <p className="font-display font-semibold text-sm text-on-surface">Diseño de página</p>
+                <button
+                  type="button"
+                  onClick={handleApplyApa7}
+                  className="rounded-md bg-secondary-container px-2 py-1 text-[11px] font-medium text-primary hover:opacity-90 cursor-pointer"
+                >
+                  Formato APA 7
+                </button>
+              </div>
+
+              {/* Paper size */}
+              <div className="space-y-1">
+                <label className="text-[11px] font-medium text-on-surface-variant">Tamaño de papel</label>
+                <select
+                  value={paperSize}
+                  onChange={(e) => setPaperSize(e.target.value as PaperSizeId)}
+                  className="w-full h-8 rounded-md border border-outline-variant bg-surface-container-lowest px-2 text-xs text-on-surface"
+                >
+                  {Object.values(PAPER_SIZES).map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.label} ({s.widthCm} × {s.heightCm} cm)
+                    </option>
+                  ))}
+                </select>
+                {paperSize === "custom" && (
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <label className="space-y-0.5">
+                      <span className="text-[10px] text-on-surface-variant">Ancho (cm)</span>
+                      <input
+                        type="number"
+                        min={10}
+                        max={60}
+                        step={0.1}
+                        value={customWidthCm}
+                        onChange={(e) => setCustomWidthCm(Number(e.target.value) || 21)}
+                        className="w-full h-7 rounded border border-outline-variant px-2 font-mono text-xs"
                       />
-                    ))}
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="text-[10px] text-on-surface-variant">Alto (cm)</span>
+                      <input
+                        type="number"
+                        min={10}
+                        max={60}
+                        step={0.1}
+                        value={customHeightCm}
+                        onChange={(e) => setCustomHeightCm(Number(e.target.value) || 29.7)}
+                        className="w-full h-7 rounded border border-outline-variant px-2 font-mono text-xs"
+                      />
+                    </label>
                   </div>
-                  <label className="mt-2.5 flex items-center justify-between gap-2 border-t border-outline-variant/60 pt-2 text-xs text-on-surface-variant cursor-pointer">
-                    <span>Personalizado</span>
-                    <input
-                      type="color"
-                      value={toolbar.foreColor}
-                      onMouseDown={saveSelection}
-                      onChange={(e) => handleTextColor(e.target.value)}
-                      className="h-6 w-8 cursor-pointer rounded border border-outline-variant bg-transparent p-0"
-                    />
-                  </label>
-                </div>
-              )}
-            </div>
+                )}
+              </div>
 
-            <div ref={highlightMenuRef} className="relative">
-              <button
-                type="button"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  saveSelection();
-                }}
-                onClick={() =>
-                  setOpenMenu((prev) =>
-                    prev === "highlight" ? null : "highlight"
-                  )
-                }
-                title="Resaltador"
-                aria-label="Resaltador"
-                aria-expanded={openMenu === "highlight"}
-                className="motion-state inline-flex h-8 items-center gap-0.5 rounded-md border border-transparent px-1.5 text-on-surface hover:bg-surface-container-low hover:border-outline-variant/60 cursor-pointer"
-              >
-                <span className="flex flex-col items-center">
-                  <Highlighter className="h-3.5 w-3.5" />
-                  <span
-                    className="mt-0.5 h-1 w-4 rounded-full border border-outline-variant/60"
-                    style={{
-                      backgroundColor:
-                        toolbar.hiliteColor === "transparent"
-                          ? "transparent"
-                          : toolbar.hiliteColor,
-                    }}
+              {/* Orientation & Margins */}
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-1">
+                  <span className="text-[11px] font-medium text-on-surface-variant">Orientación</span>
+                  <select
+                    value={orientation}
+                    onChange={(e) => setOrientation(e.target.value as PageOrientation)}
+                    className="w-full h-8 rounded-md border border-outline-variant bg-surface-container-lowest px-2 text-xs"
+                  >
+                    <option value="portrait">Vertical</option>
+                    <option value="landscape">Horizontal</option>
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] font-medium text-on-surface-variant">Márgenes</span>
+                  <select
+                    value={marginPreset}
+                    onChange={(e) => setMarginPreset(e.target.value as MarginPresetId)}
+                    className="w-full h-8 rounded-md border border-outline-variant bg-surface-container-lowest px-2 text-xs"
+                  >
+                    {Object.values(MARGIN_PRESETS).map((m) => (
+                      <option key={m.id} value={m.id}>{m.label}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              {/* Line spacing */}
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-on-surface-variant">Interlineado</span>
+                <select
+                  value={lineSpacing}
+                  onChange={(e) => setLineSpacing(e.target.value)}
+                  className="w-full h-8 rounded-md border border-outline-variant bg-surface-container-lowest px-2 text-xs"
+                >
+                  {LINE_SPACINGS.map((ls) => (
+                    <option key={ls.value} value={ls.value}>{ls.label}</option>
+                  ))}
+                </select>
+              </label>
+
+              {/* Header / Footer */}
+              <div className="space-y-1.5 pt-1 border-t border-outline-variant/60">
+                <input
+                  type="text"
+                  value={headerText}
+                  onChange={(e) => setHeaderText(e.target.value)}
+                  placeholder="Encabezado (opcional)…"
+                  className="w-full h-7 rounded-md border border-outline-variant px-2 text-xs"
+                />
+                <input
+                  type="text"
+                  value={footerText}
+                  onChange={(e) => setFooterText(e.target.value)}
+                  placeholder="Pie de página (opcional)…"
+                  className="w-full h-7 rounded-md border border-outline-variant px-2 text-xs"
+                />
+                <label className="flex items-center gap-2 pt-0.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={showPageNumbers}
+                    onChange={(e) => setShowPageNumbers(e.target.checked)}
+                    className="accent-primary"
                   />
-                </span>
-                <ChevronDown className="h-3 w-3 text-on-surface-variant" />
-              </button>
-
-              {openMenu === "highlight" && (
-                <div className="modal-shadow absolute left-0 top-full z-30 mt-1.5 w-44 rounded-lg border border-outline-variant bg-surface-container-lowest p-2.5">
-                  <p className="mb-2 text-[11px] font-medium text-on-surface-variant">
-                    Color de resaltado
-                  </p>
-                  <div className="flex flex-col gap-1">
-                    {HIGHLIGHT_PRESETS.map((preset) => (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => handleHighlightColor(preset.value)}
-                        className="motion-state flex items-center gap-2 rounded-md px-2 py-1 text-left text-xs text-on-surface hover:bg-surface-container-low cursor-pointer"
-                      >
-                        <span
-                          className="h-4 w-4 shrink-0 rounded border border-outline-variant"
-                          style={{
-                            backgroundColor:
-                              preset.value === "transparent"
-                                ? "transparent"
-                                : preset.value,
-                          }}
-                        />
-                        <span>{preset.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
+                  <span>Numerar páginas (Página X de Y)</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={differentFirstPage}
+                    onChange={(e) => setDifferentFirstPage(e.target.checked)}
+                    className="accent-primary"
+                  />
+                  <span>Primera página diferente (portada)</span>
+                </label>
+              </div>
             </div>
-          </div>
-
-          <span className="mx-1 h-5 w-px bg-outline-variant/80" />
-
-          {/* Alignment */}
-          <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => execFormatCommand("justifyLeft")}
-              title="Alinear a la izquierda"
-              aria-label="Alinear a la izquierda"
-              aria-pressed={toolbar.align === "left"}
-              className={toolbarBtnClass(toolbar.align === "left")}
-            >
-              <AlignLeft className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => execFormatCommand("justifyCenter")}
-              title="Centrar"
-              aria-label="Centrar"
-              aria-pressed={toolbar.align === "center"}
-              className={toolbarBtnClass(toolbar.align === "center")}
-            >
-              <AlignCenter className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => execFormatCommand("justifyRight")}
-              title="Alinear a la derecha"
-              aria-label="Alinear a la derecha"
-              aria-pressed={toolbar.align === "right"}
-              className={toolbarBtnClass(toolbar.align === "right")}
-            >
-              <AlignRight className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => execFormatCommand("justifyFull")}
-              title="Justificar"
-              aria-label="Justificar"
-              aria-pressed={toolbar.align === "justify"}
-              className={toolbarBtnClass(toolbar.align === "justify")}
-            >
-              <AlignJustify className="h-4 w-4" />
-            </button>
-          </div>
-
-          <span className="mx-1 h-5 w-px bg-outline-variant/80" />
-
-          {/* Lists */}
-          <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => execFormatCommand("insertUnorderedList")}
-              title="Lista con viñetas"
-              aria-label="Lista con viñetas"
-              aria-pressed={toolbar.unorderedList}
-              className={toolbarBtnClass(toolbar.unorderedList)}
-            >
-              <List className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => execFormatCommand("insertOrderedList")}
-              title="Lista numerada"
-              aria-label="Lista numerada"
-              aria-pressed={toolbar.orderedList}
-              className={toolbarBtnClass(toolbar.orderedList)}
-            >
-              <ListOrdered className="h-4 w-4" />
-            </button>
-          </div>
-
-          <span className="mx-1 h-5 w-px bg-outline-variant/80" />
-
-          {/* Insert Table & Image */}
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={handleInsertTable}
-              title="Insertar tabla 3×3"
-              aria-label="Insertar tabla 3×3"
-              className="motion-state inline-flex h-8 items-center gap-1 rounded-md border border-transparent px-2 text-xs font-medium text-on-surface hover:bg-surface-container-low hover:border-outline-variant/60 cursor-pointer"
-            >
-              <Table className="h-4 w-4" />
-              <span className="hidden sm:inline">Tabla</span>
-            </button>
-
-            <button
-              type="button"
-              onMouseDown={(e) => {
-                e.preventDefault();
-                saveSelection();
-              }}
-              onClick={() => fileInputRef.current?.click()}
-              title="Insertar imagen"
-              aria-label="Insertar imagen"
-              className="motion-state inline-flex h-8 items-center gap-1 rounded-md border border-transparent px-2 text-xs font-medium text-on-surface hover:bg-surface-container-low hover:border-outline-variant/60 cursor-pointer"
-            >
-              <ImagePlus className="h-4 w-4" />
-              <span className="hidden sm:inline">Imagen</span>
-            </button>
-
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={handleInsertToc}
-              title="Generar o actualizar Tabla de contenido desde tus títulos"
-              aria-label="Tabla de contenido"
-              className="motion-state inline-flex h-8 items-center gap-1 rounded-md border border-transparent px-2 text-xs font-medium text-on-surface hover:bg-surface-container-low hover:border-outline-variant/60 cursor-pointer"
-            >
-              <ListTree className="h-4 w-4 text-primary" />
-              <span className="hidden md:inline">Tabla de contenido</span>
-            </button>
-
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setShowPageNumbers((v) => !v)}
-              aria-pressed={showPageNumbers}
-              title="Mostrar/ocultar numeración de páginas"
-              aria-label="Numerar páginas"
-              className={`motion-state inline-flex h-8 items-center gap-1 rounded-md border px-2 text-xs font-medium cursor-pointer ${
-                showPageNumbers
-                  ? "border-primary/40 bg-primary/10 text-primary"
-                  : "border-transparent text-on-surface hover:bg-surface-container-low hover:border-outline-variant/60"
-              }`}
-            >
-              <Hash className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">Numerar páginas</span>
-            </button>
-
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              onChange={handleImageFileChange}
-              className="hidden"
-            />
-          </div>
+          )}
         </div>
       </div>
 
-      {/* Central A4 continuous sheet canvas */}
-      <main className="word-editor-scroll flex-1 overflow-y-auto px-3 py-6 sm:px-8 sm:py-10">
-        <div className="relative mx-auto w-full max-w-[816px] min-h-[1056px] paper-sheet rounded-sm">
-          {isEmpty && (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 top-0 px-8 py-12 sm:px-14"
-            >
-              <p className="font-sans text-[15px] leading-[1.65] text-on-surface-variant/50">
-                Empieza a escribir tu documento…
+      {/* Main body: optional live Outline + Paginated Physical Sheets */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        {outlineOpen && (
+          <aside className="word-editor-chrome w-56 shrink-0 border-r border-outline-variant bg-surface-container-lowest p-3 overflow-y-auto space-y-1.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-on-surface-variant px-1 pb-1">
+              Esquema
+            </p>
+            {outline.length === 0 ? (
+              <p className="text-xs text-on-surface-variant px-1 leading-relaxed">
+                Tus títulos (H1, H2, H3) aparecerán aquí en tiempo real.
               </p>
-              <p className="mt-1 font-sans text-xs text-on-surface-variant/40">
-                Pulsa Enter para crear párrafos y usa la barra superior para dar
-                formato, insertar tablas o añadir imágenes.
-              </p>
-            </div>
-          )}
+            ) : (
+              outline.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => item.el.scrollIntoView({ behavior: "smooth", block: "center" })}
+                  style={{ paddingLeft: `${(item.level - 1) * 12 + 6}px` }}
+                  className="motion-state w-full flex items-center justify-between gap-2 rounded-md py-1 pr-1.5 text-left text-xs text-on-surface hover:bg-surface-container cursor-pointer"
+                >
+                  <span className="truncate">{item.text}</span>
+                  <span className="font-mono text-[10px] tabular-nums text-on-surface-variant shrink-0">
+                    {item.pageNumber}
+                  </span>
+                </button>
+              ))
+            )}
+          </aside>
+        )}
 
+        <main
+          onScroll={handleScroll}
+          className="word-editor-scroll flex-1 overflow-auto bg-[#e6e5ec] dark:bg-[#121319] py-8 px-4 flex justify-center"
+        >
           <div
-            ref={editorRef}
-            contentEditable
-            suppressContentEditableWarning
-            spellCheck={true}
-            role="textbox"
-            aria-multiline="true"
-            aria-label="Hoja de documento editable"
-            onInput={handleEditorInput}
-            onKeyDown={handleEditorKeyDown}
-            onKeyUp={() => {
-              saveSelection();
-              syncToolbarState();
-            }}
-            onMouseUp={() => {
-              saveSelection();
-              syncToolbarState();
-            }}
-            onFocus={syncToolbarState}
-            className="word-sheet-content w-full min-h-[1056px] px-8 py-12 font-sans text-[15px] leading-[1.65] outline-none sm:px-14"
-          />
-        </div>
-      </main>
+            className="relative shrink-0"
+            style={{ width: dims.widthPx, height: totalCanvasHeight }}
+          >
+            {/* Physical paper sheets background layer (headers, footers, page numbers, gaps) */}
+            {Array.from({ length: pageCount }, (_, i) => {
+              const pNum = i + 1;
+              const hideChrome = differentFirstPage && pNum === 1;
+              return (
+                <div
+                  key={pNum}
+                  aria-hidden="true"
+                  style={{
+                    top: i * pageStride,
+                    width: dims.widthPx,
+                    height: pageHeight,
+                  }}
+                  className="pointer-events-none absolute left-0 bg-[#fffdfa] rounded-[3px] shadow-[0_2px_10px_rgba(26,27,33,0.10),0_0_0_1px_rgba(26,27,33,0.08)]"
+                >
+                  {!hideChrome && headerText && (
+                    <div
+                      style={{ left: margins.left, right: margins.right }}
+                      className="absolute top-6 text-center text-[11px] text-[#64748b] truncate"
+                    >
+                      {headerText}
+                    </div>
+                  )}
+                  {!hideChrome && (footerText || showPageNumbers) && (
+                    <div
+                      style={{ left: margins.left, right: margins.right }}
+                      className="absolute bottom-6 flex items-center justify-between text-[11px] text-[#64748b] font-mono tabular-nums"
+                    >
+                      <span className="font-sans truncate pr-4">{footerText}</span>
+                      {showPageNumbers && (
+                        <span className="shrink-0 ml-auto">
+                          Página {pNum} de {pageCount}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
 
-      {/* Bottom status bar */}
-      <footer className="word-editor-chrome shrink-0 border-t border-outline-variant bg-surface-container-lowest px-4 py-1.5 text-xs text-on-surface-variant">
-        <div className="flex items-center justify-between gap-4">
-          <span className="font-sans">Hoja A4 continua</span>
-          <div className="flex items-center gap-3 font-mono tabular-nums">
-            <span>{wordCount.toLocaleString("es")} palabras</span>
-            <span aria-hidden="true" className="text-outline-variant">
-              |
-            </span>
-            <span>{charCount.toLocaleString("es")} caracteres</span>
+            {/* Continuous single contentEditable layer aligned directly inside physical margins */}
+            {isEmpty && (
+              <div
+                aria-hidden="true"
+                style={{ top: margins.top, left: margins.left, right: margins.right }}
+                className="pointer-events-none absolute text-[#94a3b8] text-sm leading-relaxed"
+              >
+                Empieza a escribir tu documento… (usa <strong className="font-medium">Ctrl+Enter</strong> para salto de página o <strong className="font-medium">Plantillas</strong> para formato APA 7).
+              </div>
+            )}
+
+            <div
+              ref={editorRef}
+              contentEditable
+              suppressContentEditableWarning
+              spellCheck={true}
+              onInput={() => {
+                updateCounts();
+                schedulePaginate();
+              }}
+              onKeyDown={handleEditorKeyDown}
+              style={{
+                paddingTop: margins.top,
+                paddingBottom: margins.bottom,
+                paddingLeft: margins.left,
+                paddingRight: margins.right,
+                fontFamily: fontName,
+                lineHeight: lineSpacing,
+                minHeight: totalCanvasHeight,
+              }}
+              className="word-sheet-content relative z-10 w-full text-[#1a1b21] text-[15px] focus:outline-none"
+            />
           </div>
+        </main>
+      </div>
+
+      {/* Clean bottom status bar */}
+      <footer className="word-editor-chrome shrink-0 h-8 border-t border-outline-variant bg-surface-container-lowest px-4 flex items-center justify-between text-[11px] font-mono tabular-nums text-on-surface-variant">
+        <div className="flex items-center gap-3">
+          <span>Página {currentPage} de {pageCount}</span>
+          <span>{dims.widthCm} × {dims.heightCm} cm</span>
+        </div>
+        <div className="flex items-center gap-3">
+          <span>{wordCount.toLocaleString("es")} palabras</span>
+          <span>{charCount.toLocaleString("es")} caracteres</span>
         </div>
       </footer>
 
-      {tocNotice && (
+      {/* Academic Cover Page quick modal */}
+      {coverOpen && (
         <div
-          role="status"
-          className="word-editor-chrome surface-enter fixed bottom-12 left-1/2 -translate-x-1/2 z-40 rounded-lg border border-outline-variant bg-surface-container-lowest px-3.5 py-2 text-xs text-on-surface modal-shadow"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setCoverOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--theme-backdrop)] p-4"
         >
-          {tocNotice}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="surface-enter modal-shadow w-full max-w-md rounded-2xl border border-outline-variant bg-surface-container-lowest p-5 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-base font-semibold text-on-surface">
+                Insertar portada académica
+              </h2>
+              <button type="button" onClick={() => setCoverOpen(false)} className="text-on-surface-variant hover:text-on-surface cursor-pointer">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {(
+              [
+                ["title", "Título del trabajo"],
+                ["subtitle", "Subtítulo (opcional)"],
+                ["author", "Autor / Estudiante"],
+                ["institution", "Universidad / Facultad"],
+                ["course", "Curso / Materia"],
+                ["professor", "Profesor / Docente"],
+                ["date", "Fecha"],
+              ] as const
+            ).map(([key, label]) => (
+              <input
+                key={key}
+                type="text"
+                placeholder={label}
+                value={coverForm[key]}
+                onChange={(e) => setCoverForm((p) => ({ ...p, [key]: e.target.value }))}
+                className="w-full h-9 rounded-lg border border-outline-variant bg-surface-container-low px-3 text-xs text-on-surface focus:outline-none focus:ring-2 focus:ring-primary"
+              />
+            ))}
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setCoverOpen(false)} className="h-8 rounded-lg px-3 text-xs text-on-surface-variant hover:bg-surface-container cursor-pointer">
+                Cancelar
+              </button>
+              <button type="button" onClick={handleInsertCover} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-medium text-on-primary cursor-pointer">
+                <Check className="h-3.5 w-3.5" />
+                Insertar portada
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
-      {showPageNumbers && (
-        <div className="word-editor-chrome shrink-0 border-t border-outline-variant/60 bg-surface-container-lowest px-4 py-1 text-right font-mono text-[11px] tabular-nums text-on-surface-variant">
-          Numeración de páginas activa (se incluye automáticamente al guardar como PDF)
+      {notice && (
+        <div
+          role="status"
+          className="word-editor-chrome surface-enter fixed bottom-12 left-1/2 -translate-x-1/2 z-50 rounded-lg border border-outline-variant bg-surface-container-lowest px-3.5 py-2 text-xs text-on-surface modal-shadow"
+        >
+          {notice}
         </div>
       )}
 
       <style jsx global>{`
         .word-sheet-content h1 {
-          font-family: var(--font-display);
-          font-size: 2rem;
+          font-size: 1.65rem;
           font-weight: 700;
           line-height: 1.25;
-          margin: 0 0 0.6em 0;
+          margin: 0.4em 0 0.5em 0;
+          border-bottom: 1px solid #e2e4ec;
+          padding-bottom: 0.2em;
         }
         .word-sheet-content h2 {
-          font-family: var(--font-display);
-          font-size: 1.45rem;
+          font-size: 1.25rem;
           font-weight: 600;
           line-height: 1.3;
-          margin: 1em 0 0.45em 0;
+          margin: 0.9em 0 0.4em 0;
         }
         .word-sheet-content h3 {
-          font-family: var(--font-display);
-          font-size: 1.15rem;
+          font-size: 1.05rem;
           font-weight: 600;
           line-height: 1.35;
-          margin: 0.85em 0 0.35em 0;
+          margin: 0.7em 0 0.3em 0;
         }
         .word-sheet-content p {
-          margin: 0 0 0.65em 0;
+          margin: 0 0 0.55em 0;
         }
         .word-sheet-content ul {
           list-style-type: disc;
           padding-left: 1.5rem;
-          margin: 0.45em 0 0.75em 0;
+          margin: 0.4em 0 0.65em 0;
         }
         .word-sheet-content ol {
           list-style-type: decimal;
           padding-left: 1.5rem;
-          margin: 0.45em 0 0.75em 0;
-        }
-        .word-sheet-content li {
-          margin: 0.2em 0;
+          margin: 0.4em 0 0.65em 0;
         }
         .word-sheet-content table {
           width: 100%;
           border-collapse: collapse;
-          margin: 0.9em 0;
+          margin: 0.75em 0;
           table-layout: fixed;
         }
         .word-sheet-content td,
         .word-sheet-content th {
-          border: 1px solid var(--theme-outline-variant);
-          padding: 0.5rem 0.65rem;
+          border: 1px solid #cbd5e1;
+          padding: 0.45rem 0.6rem;
           vertical-align: top;
-          min-width: 60px;
-          word-break: break-word;
         }
         .word-sheet-content img {
           max-width: 100%;
           height: auto;
-          border-radius: 0.25rem;
-          margin: 0.75rem 0;
+          border-radius: 4px;
+          margin: 0.6rem 0;
         }
-        .word-sheet-content font[size="1"] {
+        .word-sheet-content [data-page-break="true"] {
+          height: 1px;
+          margin: 14px 0;
+          border-top: 1px dashed #94a3b8;
+          position: relative;
+        }
+        .word-sheet-content [data-page-break="true"]::after {
+          content: "Salto de página";
+          position: absolute;
+          right: 0;
+          top: -9px;
+          background: #fffdfa;
+          padding: 0 6px;
           font-size: 10px;
-        }
-        .word-sheet-content font[size="2"] {
-          font-size: 12px;
-        }
-        .word-sheet-content font[size="3"] {
-          font-size: 16px;
-        }
-        .word-sheet-content font[size="4"] {
-          font-size: 18px;
-        }
-        .word-sheet-content font[size="5"] {
-          font-size: 24px;
-        }
-        .word-sheet-content font[size="6"] {
-          font-size: 28px;
-        }
-        .word-sheet-content font[size="7"] {
-          font-size: 32px;
+          color: #64748b;
+          font-family: system-ui, sans-serif;
         }
         @media print {
           .word-editor-chrome {
@@ -1185,15 +1076,37 @@ export function WordSheetEditor({
             padding: 0 !important;
             background: #ffffff !important;
           }
-          .paper-sheet {
-            box-shadow: none !important;
-            max-width: 100% !important;
-            min-height: auto !important;
-          }
         }
       `}</style>
     </div>
   );
+}
+
+function IconBtn({
+  title,
+  onClick,
+  children,
+}: {
+  title: string;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={onClick}
+      title={title}
+      aria-label={title}
+      className="motion-state inline-flex h-7 w-7 items-center justify-center rounded-md text-on-surface-variant hover:bg-surface-container hover:text-on-surface cursor-pointer"
+    >
+      {children}
+    </button>
+  );
+}
+
+function Sep() {
+  return <span className="mx-1 h-4 w-px bg-outline-variant/80" aria-hidden="true" />;
 }
 
 export default WordSheetEditor;
