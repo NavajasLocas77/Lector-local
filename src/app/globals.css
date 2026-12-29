@@ -1,0 +1,277 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-primary: var(--theme-primary);
+  --color-on-primary: var(--theme-on-primary);
+  --color-primary-container: var(--theme-primary-container);
+  --color-on-primary-container: var(--theme-on-primary-container);
+  --color-secondary: var(--theme-secondary);
+  --color-on-secondary: var(--theme-on-secondary);
+  --color-secondary-container: var(--theme-secondary-container);
+  --color-on-secondary-container: var(--theme-on-secondary-container);
+  --color-background: var(--theme-background);
+  --color-on-background: var(--theme-on-background);
+  --color-surface: var(--theme-surface);
+  --color-surface-dim: var(--theme-surface-dim);
+  --color-surface-container-lowest: var(--theme-surface-container-lowest);
+  --color-surface-container-low: var(--theme-surface-container-low);
+  --color-surface-container: var(--theme-surface-container);
+  --color-surface-container-high: var(--theme-surface-container-high);
+  --color-surface-container-highest: var(--theme-surface-container-highest);
+  --color-on-surface: var(--theme-on-surface);
+  --color-on-surface-variant: var(--theme-on-surface-variant);
+  --color-outline: var(--theme-outline);
+  --color-outline-variant: var(--theme-outline-variant);
+  --color-error: var(--theme-error);
+  --color-error-container: var(--theme-error-container);
+  --color-on-error-container: var(--theme-on-error-container);
+  --color-success: #1b7a4b;
+  --color-on-success: #ffffff;
+  --color-warning: #9a5b00;
+  --color-on-warning: #ffffff;
+
+  --color-highlight-yellow: #fef08a;
+  --color-highlight-green: #bbf7d0;
+  --color-highlight-blue: #bfdbfe;
+  --color-highlight-pink: #fbcfe8;
+  --color-highlight-orange: #fed7aa;
+
+  --font-display: var(--font-red-hat-display), "Red Hat Display", system-ui, sans-serif;
+  --font-sans: var(--font-commissioner), "Commissioner", system-ui, sans-serif;
+  --font-mono: var(--font-reddit-mono), "Reddit Mono", ui-monospace, monospace;
+}
+
+/* Light theme (default — Google Stitch Lector Local PDF) */
+:root,
+[data-theme="light"] {
+  --theme-primary: #20398f;
+  --theme-on-primary: #ffffff;
+  --theme-primary-container: #3b52a8;
+  --theme-on-primary-container: #c3cdff;
+  --theme-secondary: #555d80;
+  --theme-on-secondary: #ffffff;
+  --theme-secondary-container: #ced5fe;
+  --theme-on-secondary-container: #545c7f;
+  --theme-error: #ba1a1a;
+  --theme-error-container: #ffdad6;
+  --theme-on-error-container: #93000a;
+  --theme-background: #fbf8ff;
+  --theme-on-background: #1a1b21;
+  --theme-surface: #fbf8ff;
+  --theme-surface-dim: #dad9e1;
+  --theme-surface-container-lowest: #ffffff;
+  --theme-surface-container-low: #f4f2fb;
+  --theme-surface-container: #efedf5;
+  --theme-surface-container-high: #e9e7ef;
+  --theme-surface-container-highest: #e3e1e9;
+  --theme-on-surface: #1a1b21;
+  --theme-on-surface-variant: #444652;
+  --theme-outline: #757683;
+  --theme-outline-variant: #c5c5d3;
+  --theme-paper: #ffffff;
+  --theme-paper-text: #1a1b21;
+  --theme-backdrop: rgba(26, 27, 33, 0.36);
+  --theme-success-bg: #e7f4ec;
+  --theme-success-text: #1b7a4b;
+  --theme-shadow-sheet: 0 2px 12px rgba(26, 27, 33, 0.06), 0 0 0 1px #d6d6e3;
+  --theme-shadow-modal: 0 16px 48px rgba(26, 27, 33, 0.16);
+}
+
+/* Warm sepia theme for extended reading */
+[data-theme="sepia"] {
+  --theme-primary: #20398f;
+  --theme-on-primary: #ffffff;
+  --theme-primary-container: #3b52a8;
+  --theme-on-primary-container: #c3cdff;
+  --theme-secondary: #5c5040;
+  --theme-on-secondary: #ffffff;
+  --theme-secondary-container: #e0d3b6;
+  --theme-on-secondary-container: #3b3126;
+  --theme-error: #ba1a1a;
+  --theme-error-container: #f9d6cf;
+  --theme-on-error-container: #7a1414;
+  --theme-background: #f4ecd8;
+  --theme-on-background: #3b3126;
+  --theme-surface: #f4ecd8;
+  --theme-surface-dim: #dfd4b8;
+  --theme-surface-container-lowest: #fbf6e9;
+  --theme-surface-container-low: #ebe1c8;
+  --theme-surface-container: #e6dbc0;
+  --theme-surface-container-high: #dfd2b4;
+  --theme-surface-container-highest: #d6c8a8;
+  --theme-on-surface: #3b3126;
+  --theme-on-surface-variant: #5e503f;
+  --theme-outline: #857661;
+  --theme-outline-variant: #cbbda0;
+  --theme-paper: #fbf5e4;
+  --theme-paper-text: #3b3126;
+  --theme-backdrop: rgba(59, 49, 38, 0.42);
+  --theme-success-bg: #e0ebd8;
+  --theme-success-text: #1b6b42;
+  --theme-shadow-sheet: 0 2px 12px rgba(59, 49, 38, 0.08), 0 0 0 1px #d4c6a8;
+  --theme-shadow-modal: 0 16px 48px rgba(59, 49, 38, 0.22);
+}
+
+/* Soft charcoal dark theme (avoids pure black) */
+[data-theme="dark"] {
+  --theme-primary: #b7c4ff;
+  --theme-on-primary: #06277e;
+  --theme-primary-container: #3b52a8;
+  --theme-on-primary-container: #c3cdff;
+  --theme-secondary: #bdc5ed;
+  --theme-on-secondary: #272f4f;
+  --theme-secondary-container: #3d4567;
+  --theme-on-secondary-container: #e2e6fb;
+  --theme-error: #ffb4ab;
+  --theme-error-container: #93000a;
+  --theme-on-error-container: #ffdad6;
+  --theme-background: #121319;
+  --theme-on-background: #e3e1e9;
+  --theme-surface: #121319;
+  --theme-surface-dim: #121319;
+  --theme-surface-container-lowest: #1a1b21;
+  --theme-surface-container-low: #17181f;
+  --theme-surface-container: #1e1f25;
+  --theme-surface-container-high: #292a30;
+  --theme-surface-container-highest: #34343a;
+  --theme-on-surface: #e3e1e9;
+  --theme-on-surface-variant: #c5c5d3;
+  --theme-outline: #8f909d;
+  --theme-outline-variant: #3b3d4a;
+  --theme-paper: #1e1f25;
+  --theme-paper-text: #e3e1e9;
+  --theme-backdrop: rgba(8, 9, 13, 0.64);
+  --theme-success-bg: #153526;
+  --theme-success-text: #7ce0aa;
+  --theme-shadow-sheet: 0 2px 16px rgba(0, 0, 0, 0.35), 0 0 0 1px #2f313d;
+  --theme-shadow-modal: 0 20px 56px rgba(0, 0, 0, 0.55);
+}
+
+html,
+body {
+  height: 100%;
+  background-color: var(--theme-background);
+  color: var(--theme-on-background);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.paper-sheet {
+  background-color: var(--theme-paper);
+  color: var(--theme-paper-text);
+  box-shadow: var(--theme-shadow-sheet);
+}
+
+.modal-shadow {
+  box-shadow: var(--theme-shadow-modal);
+}
+
+.status-chip-success {
+  background-color: var(--theme-success-bg);
+  color: var(--theme-success-text);
+}
+
+/* Motion matching design system: 100ms state, 220ms enter, 150ms exit */
+.motion-state {
+  transition-property: color, background-color, border-color, opacity, transform;
+  transition-duration: 100ms;
+  transition-timing-function: ease-out;
+}
+
+@keyframes surfaceEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.surface-enter {
+  animation: surfaceEnter 220ms cubic-bezier(0.2, 0, 0, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .motion-state {
+    transition-duration: 0.01ms !important;
+  }
+  .surface-enter {
+    animation: none !important;
+  }
+}
+
+/* Clean custom scrollbars for long books */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--theme-outline-variant);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--theme-outline);
+}
+
+/* Hide scrollbars cleanly on horizontal mobile toolbars */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* PDF.js selectable TextLayer alignment & search highlighting */
+.textLayer {
+  position: absolute;
+  text-align: initial;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  caret-color: #20398f;
+  z-index: 2;
+}
+
+.textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.textLayer ::selection {
+  background: rgba(32, 57, 143, 0.24);
+}
+
+.textLayer span.pdf-search-match {
+  background: rgba(254, 240, 138, 0.65);
+  border-radius: 2px;
+}
+
+/* Warm sepia paper tint so white PDF pages rest the eyes in sepia mode */
+[data-theme="sepia"] .pdf-page-surface canvas {
+  filter: sepia(0.24) contrast(0.96) brightness(0.98);
+}
+
+/* Soft inverted paper mode for comfortable night reading (like Sioyek / Zotero) */
+[data-invert-pdf="true"] .pdf-page-surface canvas {
+  filter: invert(0.9) hue-rotate(180deg) contrast(0.94);
+}

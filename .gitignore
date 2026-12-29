@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Next.js
+.next/
+out/
+build/
+
+# Tauri / Rust build outputs
+src-tauri/target/
+src-tauri/gen/
+
+# Secrets & signing keys (NEVER commit)
+.env
+.env.local
+.env.*.local
+*.key
+*.pem
+
+# Local agent skills (keep out of repo)
+.agents/
+
+# OS / Misc
+.DS_Store
+Thumbs.db
+*.tsbuildinfo
+next-env.d.ts
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
