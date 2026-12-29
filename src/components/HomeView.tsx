@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { formatBytes, type RecentDocument } from "@/lib/types";
+import { PREVIEW_UPDATE_EVENT } from "@/components/UpdatePrompt";
 
 interface HomeViewProps {
   recentDocs: RecentDocument[];
@@ -133,20 +134,30 @@ export function HomeView({
           </span>
         </div>
 
-        <div
-          className="inline-flex items-center gap-1.5 text-xs text-on-surface-variant whitespace-nowrap shrink-0"
-          title={
-            isOffline
-              ? "Sin conexión a internet: todo sigue funcionando localmente"
-              : "Procesamiento 100 % local dentro de tu equipo"
-          }
-        >
-          <span
-            className="h-1.5 w-1.5 rounded-full shrink-0"
-            style={{ backgroundColor: "var(--theme-success-text)" }}
-            aria-hidden="true"
-          />
-          <span>100 % local · Offline</span>
+        <div className="flex items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new Event(PREVIEW_UPDATE_EVENT))}
+            title="Ver aviso de actualizaciones (v0.1.0)"
+            className="motion-state hidden sm:inline-flex items-center gap-1 rounded-md px-2 py-1 font-mono text-[11px] tabular-nums text-on-surface-variant hover:bg-surface-container hover:text-primary cursor-pointer"
+          >
+            v0.1.0 · Probar aviso
+          </button>
+          <div
+            className="inline-flex items-center gap-1.5 text-xs text-on-surface-variant whitespace-nowrap shrink-0"
+            title={
+              isOffline
+                ? "Sin conexión a internet: todo sigue funcionando localmente"
+                : "Procesamiento 100 % local dentro de tu equipo"
+            }
+          >
+            <span
+              className="h-1.5 w-1.5 rounded-full shrink-0"
+              style={{ backgroundColor: "var(--theme-success-text)" }}
+              aria-hidden="true"
+            />
+            <span>100 % local · Offline</span>
+          </div>
         </div>
       </header>
 
