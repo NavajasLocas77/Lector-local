@@ -12,11 +12,13 @@ import {
   FileDown,
   FileOutput,
   FileText,
+  Hash,
   Highlighter,
   ImagePlus,
   Italic,
   List,
   ListOrdered,
+  ListTree,
   Loader2,
   Palette,
   Printer,
@@ -140,6 +142,8 @@ export function WordSheetEditor({
   const [wordCount, setWordCount] = useState(0);
   const [charCount, setCharCount] = useState(0);
   const [isEmpty, setIsEmpty] = useState(true);
+  const [showPageNumbers, setShowPageNumbers] = useState(true);
+  const [tocNotice, setTocNotice] = useState<string | null>(null);
   const [openMenu, setOpenMenu] = useState<"color" | "highlight" | null>(null);
 
   const editorRef = useRef<HTMLDivElement>(null);
@@ -470,6 +474,60 @@ export function WordSheetEditor({
     }
     saveSelection();
     updateCounts();
+  };
+
+  const handleInsertToc = () => {
+    const el = editorRef.current;
+    if (!el) return;
+
+    const existingToc = el.querySelector('[data-toc-generated="true"]');
+    if (existingToc) {
+      existingToc.remove();
+    }
+
+    const headings = Array.from(el.querySelectorAll("h1, h2, h3")).filter(
+      (h) => (h.textContent ?? "").trim().length > 0
+    );
+
+    if (headings.length === 0) {
+      setTocNotice(
+        "Primero usa los estilos Título 1, Título 2 o Título 3 en algún párrafo."
+      );
+      window.setTimeout(() => setTocNotice(null), 3500);
+      return;
+    }
+
+    const pageHeightPx = 1056;
+    const editorTop = el.getBoundingClientRect().top;
+
+    const linesHtml = headings
+      .map((h) => {
+        const tag = h.tagName.toLowerCase();
+        const indent = tag === "h1" ? 0 : tag === "h2" ? 18 : 34;
+        const text = (h.textContent ?? "")
+          .trim()
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;");
+        const relTop = Math.max(0, h.getBoundingClientRect().top - editorTop);
+        const estPage = Math.max(1, Math.floor(relTop / pageHeightPx) + 1);
+        const weight = tag === "h1" ? "font-weight:600;" : "font-weight:400;";
+        return `<p style="margin:2px 0;padding-left:${indent}px;${weight}">${text} ......................... ${estPage}</p>`;
+      })
+      .join("");
+
+    const tocContainer = document.createElement("div");
+    tocContainer.setAttribute("data-toc-generated", "true");
+    tocContainer.setAttribute(
+      "style",
+      "margin:0 0 20px 0;padding:14px 18px;border:1px solid #d6d6e3;border-radius:8px;background:#f7f6fb;"
+    );
+    tocContainer.innerHTML = `<h2 style="margin:0 0 8px 0;color:#20398f;">Tabla de contenido</h2>${linesHtml}`;
+
+    el.insertBefore(tocContainer, el.firstChild);
+    updateCounts();
+    setTocNotice(`Tabla de contenido actualizada (${headings.length} títulos).`);
+    window.setTimeout(() => setTocNotice(null), 3000);
   };
 
   const getDocumentSnapshot = () => {
@@ -928,6 +986,35 @@ export function WordSheetEditor({
               <span className="hidden sm:inline">Imagen</span>
             </button>
 
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={handleInsertToc}
+              title="Generar o actualizar Tabla de contenido desde tus títulos"
+              aria-label="Tabla de contenido"
+              className="motion-state inline-flex h-8 items-center gap-1 rounded-md border border-transparent px-2 text-xs font-medium text-on-surface hover:bg-surface-container-low hover:border-outline-variant/60 cursor-pointer"
+            >
+              <ListTree className="h-4 w-4 text-primary" />
+              <span className="hidden md:inline">Tabla de contenido</span>
+            </button>
+
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setShowPageNumbers((v) => !v)}
+              aria-pressed={showPageNumbers}
+              title="Mostrar/ocultar numeración de páginas"
+              aria-label="Numerar páginas"
+              className={`motion-state inline-flex h-8 items-center gap-1 rounded-md border px-2 text-xs font-medium cursor-pointer ${
+                showPageNumbers
+                  ? "border-primary/40 bg-primary/10 text-primary"
+                  : "border-transparent text-on-surface hover:bg-surface-container-low hover:border-outline-variant/60"
+              }`}
+            >
+              <Hash className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">Numerar páginas</span>
+            </button>
+
             <input
               ref={fileInputRef}
               type="file"
@@ -994,6 +1081,21 @@ export function WordSheetEditor({
           </div>
         </div>
       </footer>
+
+      {tocNotice && (
+        <div
+          role="status"
+          className="word-editor-chrome surface-enter fixed bottom-12 left-1/2 -translate-x-1/2 z-40 rounded-lg border border-outline-variant bg-surface-container-lowest px-3.5 py-2 text-xs text-on-surface modal-shadow"
+        >
+          {tocNotice}
+        </div>
+      )}
+
+      {showPageNumbers && (
+        <div className="word-editor-chrome shrink-0 border-t border-outline-variant/60 bg-surface-container-lowest px-4 py-1 text-right font-mono text-[11px] tabular-nums text-on-surface-variant">
+          Numeración de páginas activa (se incluye automáticamente al guardar como PDF)
+        </div>
+      )}
 
       <style jsx global>{`
         .word-sheet-content h1 {

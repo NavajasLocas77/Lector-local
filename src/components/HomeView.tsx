@@ -144,10 +144,10 @@ export function HomeView({
           <button
             type="button"
             onClick={() => window.dispatchEvent(new Event(PREVIEW_UPDATE_EVENT))}
-            title="Ver aviso de actualizaciones (v0.3.0)"
+            title="Ver aviso de actualizaciones (v0.3.1)"
             className="motion-state hidden sm:inline-flex items-center gap-1 rounded-md px-2 py-1 font-mono text-[11px] tabular-nums text-on-surface-variant hover:bg-surface-container hover:text-primary cursor-pointer"
           >
-            v0.3.0 · Probar aviso
+            v0.3.1 · Probar aviso
           </button>
           <div
             className="inline-flex items-center gap-1.5 text-xs text-on-surface-variant whitespace-nowrap shrink-0"
