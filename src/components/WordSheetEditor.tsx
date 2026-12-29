@@ -86,6 +86,58 @@ const LINE_SPACINGS = [
   { value: "2.0", label: "2.0 (Doble APA)" },
 ] as const;
 
+const WRAPPER_TAGS = new Set(["b", "span", "strong", "em", "div", "section", "article", "main", "font"]);
+const BLOCK_SELECTOR = "p, h1, h2, h3, h4, h5, h6, ul, ol, table, blockquote, pre, hr, [data-page-break]";
+
+function flattenWrapperNode(node: HTMLElement): string {
+  const out: string[] = [];
+  const visit = (cur: Node) => {
+    if (cur.nodeType === Node.TEXT_NODE) {
+      const txt = cur.textContent ?? "";
+      if (txt.trim().length > 0) {
+        const escaped = txt
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;");
+        out.push(`<p>${escaped}</p>`);
+      }
+      return;
+    }
+    if (cur.nodeType !== Node.ELEMENT_NODE) return;
+    const elem = cur as HTMLElement;
+    const tag = elem.tagName.toLowerCase();
+    const isProtected =
+      elem.hasAttribute("data-toc-generated") ||
+      elem.hasAttribute("data-page-break") ||
+      elem.hasAttribute("data-cover-page");
+    if (!isProtected && WRAPPER_TAGS.has(tag) && elem.querySelector(BLOCK_SELECTOR)) {
+      Array.from(elem.childNodes).forEach(visit);
+      return;
+    }
+    out.push(elem.outerHTML);
+  };
+  Array.from(node.childNodes).forEach(visit);
+  return out.join("");
+}
+
+function normalizePastedHtml(rawHtml: string): string | null {
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(rawHtml, "text/html");
+    const hasGoogleDocsOrWrapper =
+      Boolean(doc.body.querySelector('[id^="docs-internal-guid"]')) ||
+      Array.from(doc.body.children).some((child) => {
+        const tag = child.tagName.toLowerCase();
+        return WRAPPER_TAGS.has(tag) && Boolean(child.querySelector(BLOCK_SELECTOR));
+      });
+    if (!hasGoogleDocsOrWrapper) return null;
+    const flattened = flattenWrapperNode(doc.body);
+    return flattened.trim().length > 0 ? flattened : null;
+  } catch {
+    return null;
+  }
+}
+
 function sanitizeHtmlForExport(el: HTMLElement): string {
   const clone = el.cloneNode(true) as HTMLElement;
   // Remove layout-only page push spacers before exporting
@@ -202,6 +254,7 @@ export function WordSheetEditor({
     //    or following an explicit [data-page-break="true"] onto the exact top of the next sheet.
     const editorTop = el.getBoundingClientRect().top;
     let maxPageIndex = 0;
+    let maxBlockBottom = 0;
 
     for (let i = 0; i < blocks.length; i++) {
       const block = blocks[i];
@@ -209,23 +262,21 @@ export function WordSheetEditor({
 
       const rect = block.getBoundingClientRect();
       const topInEditor = rect.top - editorTop;
-      const bottomInEditor = rect.bottom - editorTop;
 
       let pageIdx = Math.max(0, Math.floor(topInEditor / pageStride));
       const yOnPage = topInEditor - pageIdx * pageStride;
       const usableBottom = margins.top + printableHeight;
 
       if (isBreak) {
+        const targetPage = pageIdx + 1;
         const nextBlock = blocks[i + 1];
         if (nextBlock) {
-          const targetPage = pageIdx + 1;
           const nextPageTop = targetPage * pageStride + margins.top;
-          const breakTop = topInEditor;
-          const spacerNeeded = Math.max(14, Math.ceil(nextPageTop - breakTop));
+          const spacerNeeded = Math.max(14, Math.ceil(nextPageTop - topInEditor));
           block.style.marginBottom = "0px";
           block.style.height = `${spacerNeeded}px`;
-          maxPageIndex = Math.max(maxPageIndex, targetPage);
         }
+        maxPageIndex = Math.max(maxPageIndex, targetPage);
         continue;
       }
 
@@ -268,6 +319,7 @@ export function WordSheetEditor({
 
       const finalRect = block.getBoundingClientRect();
       const finalBottom = finalRect.bottom - editorTop;
+      if (finalBottom > maxBlockBottom) maxBlockBottom = finalBottom;
       const finalPageIdx = Math.max(
         pageIdx,
         Math.floor(Math.max(0, finalBottom - 4) / pageStride)
@@ -275,7 +327,30 @@ export function WordSheetEditor({
       if (finalPageIdx > maxPageIndex) maxPageIndex = finalPageIdx;
     }
 
-    const nextPageCount = Math.max(1, maxPageIndex + 1);
+    // 2b. Also measure actual text/inline content bottom via Range so unwrapped text
+    //     or tall nested blocks always expand pageCount seamlessly (no page cap).
+    let rangeMaxBottom = 0;
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const rects = range.getClientRects();
+      for (let r = 0; r < rects.length; r++) {
+        const rect = rects[r];
+        if (rect.height > 0 || rect.width > 0) {
+          const relBottom = rect.bottom - editorTop;
+          if (relBottom > rangeMaxBottom) rangeMaxBottom = relBottom;
+        }
+      }
+    } catch {
+      // Ignore range measurement issues
+    }
+
+    const trueContentBottom = Math.max(maxBlockBottom, rangeMaxBottom);
+    const contentPageIdx = Math.max(
+      0,
+      Math.floor(Math.max(0, trueContentBottom - 4) / pageStride)
+    );
+    const nextPageCount = Math.max(1, maxPageIndex + 1, contentPageIdx + 1);
     setPageCount(nextPageCount);
 
     // 3. Extract live headings outline with accurate physical page numbers
@@ -334,6 +409,19 @@ export function WordSheetEditor({
   useEffect(() => {
     schedulePaginate();
   }, [dims, margins, lineSpacing, fontName, schedulePaginate]);
+
+  // Re-paginate when pasted/inserted images finish loading or window resizes
+  useEffect(() => {
+    const el = editorRef.current;
+    const onLoadCapture = () => schedulePaginate();
+    const onResize = () => schedulePaginate();
+    if (el) el.addEventListener("load", onLoadCapture, true);
+    window.addEventListener("resize", onResize);
+    return () => {
+      if (el) el.removeEventListener("load", onLoadCapture, true);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [schedulePaginate]);
 
   // Close popovers on outside click
   useEffect(() => {
@@ -1067,11 +1155,17 @@ export function WordSheetEditor({
                 updateCounts();
                 schedulePaginate();
               }}
-              onPaste={() => {
+              onPaste={(e) => {
+                const htmlData = e.clipboardData?.getData("text/html") ?? "";
+                const normalized = htmlData ? normalizePastedHtml(htmlData) : null;
+                if (normalized) {
+                  e.preventDefault();
+                  document.execCommand("insertHTML", false, normalized);
+                }
                 window.setTimeout(() => {
                   updateCounts();
                   recalculatePagination();
-                }, 80);
+                }, 40);
               }}
               onKeyDown={handleEditorKeyDown}
               style={{
