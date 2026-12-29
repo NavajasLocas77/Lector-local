@@ -9,6 +9,7 @@ export type AnnotationTool =
   | "draw"
   | "shape"
   | "image"
+  | "redact"
   | "eraser";
 
 export type ShapeKind = "rect" | "circle" | "line" | "arrow";
@@ -162,6 +163,15 @@ export type PdfAnnotation =
       h: number;
       sigType: SignTab;
       data: string;
+    }
+  | {
+      id: string;
+      kind: "redact";
+      pageNumber: number;
+      x: number;
+      y: number;
+      w: number;
+      h: number;
     };
 
 export interface PageStampOptions {

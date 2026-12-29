@@ -13,6 +13,12 @@ import { NewDocumentModal } from "@/components/NewDocumentModal";
 import { ProtectPdfModal } from "@/components/ProtectPdfModal";
 import { WordModeView } from "@/components/WordModeView";
 import { UpdatePrompt } from "@/components/UpdatePrompt";
+import { CropModal } from "@/components/CropModal";
+import { ComparePdfModal } from "@/components/ComparePdfModal";
+import { CitationModal } from "@/components/CitationModal";
+import { OcrModal } from "@/components/OcrModal";
+import { FindReplaceModal } from "@/components/FindReplaceModal";
+import { StampPickerModal } from "@/components/StampPickerModal";
 import { PdfPageView } from "@/components/PdfPageView";
 import {
   listRecentDocuments,
@@ -37,9 +43,19 @@ import {
   deletePdfPage,
   extractPdfPageRange,
   mergePdfDocuments,
+  reorderPdfPages,
   rotatePdfPage,
 } from "@/lib/pdfOrganizer";
 import { applyPageStamps, extractPdfOutline } from "@/lib/pdfDesignTools";
+import {
+  applyPermanentRedactions,
+  cropPdfMargins,
+} from "@/lib/pdfCropRedact";
+import { runLocalOcr } from "@/lib/pdfOcr";
+import {
+  exportAnnotationsToAnkiTsv,
+  exportPageToPng,
+} from "@/lib/pdfExtras";
 import {
   createPdfFromBlocks,
   protectPdfWithPassword,
@@ -145,6 +161,22 @@ export function EditorWorkspace() {
   const [wordBlocks, setWordBlocks] = useState<DocBlock[]>([]);
   const [isExtractingWord, setIsExtractingWord] = useState(false);
   const [isExportingWord, setIsExportingWord] = useState(false);
+
+  const [cropOpen, setCropOpen] = useState(false);
+  const [isCropping, setIsCropping] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [citationOpen, setCitationOpen] = useState(false);
+  const [ocrOpen, setOcrOpen] = useState(false);
+  const [isRunningOcr, setIsRunningOcr] = useState(false);
+  const [ocrProgress, setOcrProgress] = useState<{
+    page: number;
+    total: number;
+    status: string;
+    progress: number;
+  } | null>(null);
+  const [ocrResultText, setOcrResultText] = useState<string | null>(null);
+  const [findReplaceOpen, setFindReplaceOpen] = useState(false);
+  const [stampOpen, setStampOpen] = useState(false);
 
   const [savedSignatures, setSavedSignatures] = useState<SavedSignature[]>([]);
   const [pendingSignature, setPendingSignature] = useState<SavedSignature | null>(null);
@@ -561,6 +593,12 @@ export function EditorWorkspace() {
         return;
       }
 
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "h") {
+        e.preventDefault();
+        setFindReplaceOpen(true);
+        return;
+      }
+
       if (e.key === "Escape") {
         if (focusMode) setFocusMode(false);
         if (pendingSignature) setPendingSignature(null);
@@ -786,9 +824,18 @@ export function EditorWorkspace() {
     if (!activeDoc) return;
     try {
       const exported = await applyAnnotationsToPdf(activeDoc.bytes, annotations);
-      downloadBytes(exported, activeDoc.name);
+      const redactions = annotations.filter(
+        (a): a is Extract<PdfAnnotation, { kind: "redact" }> => a.kind === "redact"
+      );
+      const finalBytes =
+        redactions.length > 0
+          ? await applyPermanentRedactions(exported, redactions)
+          : exported;
+      downloadBytes(finalBytes, activeDoc.name);
       showToast(
-        annotations.length > 0
+        redactions.length > 0
+          ? `PDF exportado con ${redactions.length} censura(s) permanente(s) aplicada(s).`
+          : annotations.length > 0
           ? `PDF descargado con ${annotations.length} anotación(es) incrustadas.`
           : "PDF descargado."
       );
@@ -807,6 +854,124 @@ export function EditorWorkspace() {
       "text/markdown;charset=utf-8"
     );
     showToast("Notas y subrayados exportados a Markdown (.md).");
+  };
+
+  // --- v0.2.0 Advanced Tools Handlers ---
+  const handleReorderPages = async (fromPage: number, toPage: number) => {
+    if (!activeDoc || fromPage === toPage) return;
+    try {
+      const order = Array.from({ length: activeDoc.totalPages }, (_, i) => i + 1);
+      const fromIdx = fromPage - 1;
+      const toIdx = toPage - 1;
+      const [moved] = order.splice(fromIdx, 1);
+      order.splice(toIdx, 0, moved);
+      const reordered = await reorderPdfPages(activeDoc.bytes, order);
+      await loadPdfBytes(activeDoc.id, activeDoc.name, reordered, toPage, true, true);
+      showToast(`Página ${fromPage} movida a la posición ${toPage}.`);
+    } catch {
+      showToast("No se pudo reordenar la página.");
+    }
+  };
+
+  const handleApplyCrop = async (marginPercent: number, scope: "current" | "all") => {
+    if (!activeDoc) return;
+    setIsCropping(true);
+    try {
+      const cropped = await cropPdfMargins(activeDoc.bytes, marginPercent, scope, currentPage);
+      await loadPdfBytes(activeDoc.id, activeDoc.name, cropped, currentPage, true, true);
+      setCropOpen(false);
+      showToast(`Márgenes recortados (${marginPercent} %).`);
+    } catch {
+      showToast("No se pudieron recortar los márgenes.");
+    } finally {
+      setIsCropping(false);
+    }
+  };
+
+  const handleRunOcr = async (
+    startPage: number,
+    endPage: number,
+    lang: "spa" | "eng" | "spa+eng"
+  ) => {
+    if (!pdfDocRef.current) return;
+    setIsRunningOcr(true);
+    setOcrResultText(null);
+    setOcrProgress({ page: startPage, total: endPage - startPage + 1, status: "Iniciando OCR…", progress: 0 });
+    try {
+      const res = await runLocalOcr(pdfDocRef.current, startPage, endPage, lang, setOcrProgress);
+      setOcrResultText(res.text || "(No se detectó texto en el rango seleccionado.)");
+      showToast(`OCR completado en ${res.pagesProcessed} página(s).`);
+    } catch {
+      showToast("No se pudo completar el OCR en este documento.");
+    } finally {
+      setIsRunningOcr(false);
+    }
+  };
+
+  const handleReplaceAllInAnnotations = (
+    find: string,
+    replaceWith: string,
+    matchCase: boolean
+  ): number => {
+    if (!find) return 0;
+    const escaped = find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const regex = new RegExp(escaped, matchCase ? "g" : "gi");
+    let count = 0;
+
+    const updated = annotations.map((ann) => {
+      if (ann.kind === "text" || ann.kind === "note") {
+        const matches = ann.content.match(regex);
+        if (matches && matches.length > 0) {
+          count += matches.length;
+          return { ...ann, content: ann.content.replace(regex, replaceWith) };
+        }
+      }
+      return ann;
+    });
+
+    if (count > 0) {
+      commitAnnotations(updated);
+    }
+    return count;
+  };
+
+  const handleExportPng = async () => {
+    if (!activeDoc || !pdfDocRef.current) return;
+    try {
+      const blob = await exportPageToPng(pdfDocRef.current, currentPage, 2);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${activeDoc.name.replace(/\.pdf$/i, "")}_pag${currentPage}.png`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(`Página ${currentPage} exportada como PNG.`);
+    } catch {
+      showToast("No se pudo exportar la página a PNG.");
+    }
+  };
+
+  const handleExportAnki = () => {
+    if (!activeDoc) return;
+    const tsv = exportAnnotationsToAnkiTsv(activeDoc.name, annotations);
+    if (!tsv.trim()) {
+      showToast("Primero agrega resaltados o notas para crear tarjetas de Anki.");
+      return;
+    }
+    downloadBytes(
+      new TextEncoder().encode(tsv),
+      `${activeDoc.name.replace(/\.pdf$/i, "")}_anki.tsv`,
+      "text/tab-separated-values;charset=utf-8"
+    );
+    showToast("Flashcards exportadas para Anki (.tsv).");
+  };
+
+  const handlePickStamp = (stampDataUrl: string, label: string) => {
+    setStampOpen(false);
+    setPendingImage(stampDataUrl);
+    setPendingSignature(null);
+    setActiveTool("select");
+    showToast(`Haz clic en la página para colocar el sello "${label}".`);
   };
 
   // --- Compress ---
@@ -1045,6 +1210,14 @@ export function EditorWorkspace() {
                 onShapeChange={setActiveShape}
                 onInsertImage={() => imageInputRef.current?.click()}
                 onOpenWatermark={() => setWatermarkOpen(true)}
+                onOpenStamps={() => setStampOpen(true)}
+                onOpenOcr={() => setOcrOpen(true)}
+                onOpenCrop={() => setCropOpen(true)}
+                onOpenCompare={() => setCompareOpen(true)}
+                onOpenCitations={() => setCitationOpen(true)}
+                onOpenFindReplace={() => setFindReplaceOpen(true)}
+                onExportPng={() => void handleExportPng()}
+                onExportAnki={handleExportAnki}
                 onToggleInvertPdf={() => setInvertPdf((v) => !v)}
                 onUndo={handleUndo}
                 onRedo={handleRedo}
@@ -1085,6 +1258,7 @@ export function EditorWorkspace() {
                   handleGoToPage(p);
                   if (window.innerWidth < 1024) setSidebarOpen(false);
                 }}
+                onReorderPages={(from, to) => void handleReorderPages(from, to)}
                 onRotatePage={() => void handleRotatePage()}
                 onSplitPages={() => void handleSplitPages()}
                 onDeletePage={() => void handleDeletePage()}
@@ -1218,6 +1392,54 @@ export function EditorWorkspace() {
         fileName={activeDoc?.name ?? null}
         onProtect={(pw) => void handleProtectPdf(pw)}
         isProcessing={isProtecting}
+      />
+
+      <CropModal
+        open={cropOpen}
+        onClose={() => setCropOpen(false)}
+        currentPage={currentPage}
+        totalPages={activeDoc?.totalPages ?? 1}
+        onApply={(pct, scope) => void handleApplyCrop(pct, scope)}
+        isProcessing={isCropping}
+      />
+
+      <ComparePdfModal
+        open={compareOpen}
+        onClose={() => setCompareOpen(false)}
+        currentPdfDoc={pdfDocRef.current}
+        currentFileName={activeDoc?.name ?? null}
+      />
+
+      <CitationModal
+        open={citationOpen}
+        onClose={() => setCitationOpen(false)}
+        pdfDoc={pdfDocRef.current}
+        fileName={activeDoc?.name ?? null}
+      />
+
+      <OcrModal
+        open={ocrOpen}
+        onClose={() => setOcrOpen(false)}
+        pdfDoc={pdfDocRef.current}
+        currentPage={currentPage}
+        totalPages={activeDoc?.totalPages ?? 1}
+        onRunOcr={(s, e, l) => void handleRunOcr(s, e, l)}
+        isProcessing={isRunningOcr}
+        progress={ocrProgress}
+        resultText={ocrResultText}
+      />
+
+      <FindReplaceModal
+        open={findReplaceOpen}
+        onClose={() => setFindReplaceOpen(false)}
+        annotations={annotations}
+        onReplaceAll={handleReplaceAllInAnnotations}
+      />
+
+      <StampPickerModal
+        open={stampOpen}
+        onClose={() => setStampOpen(false)}
+        onPickStamp={handlePickStamp}
       />
 
       <UpdatePrompt />

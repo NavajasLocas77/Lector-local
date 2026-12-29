@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { PageAnnotationOverlay } from "@/components/PageAnnotationOverlay";
+import { RedactOverlay } from "@/components/RedactOverlay";
 import type {
   AnnotationTool,
   HighlightColorId,
@@ -249,6 +250,21 @@ export function PdfPageView({
         onDeleteAnnotation={onDeleteAnnotation}
         onPlaceSignature={onPlaceSignature}
         onPlaceImage={onPlaceImage}
+      />
+      <RedactOverlay
+        pageNumber={pageNumber}
+        active={activeTool === "redact"}
+        redactions={annotations.filter(
+          (a): a is Extract<PdfAnnotation, { kind: "redact" }> => a.kind === "redact"
+        )}
+        onAdd={(rect) =>
+          onAddAnnotation({
+            id: `redact-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            kind: "redact",
+            ...rect,
+          })
+        }
+        onRemove={onDeleteAnnotation}
       />
     </div>
   );

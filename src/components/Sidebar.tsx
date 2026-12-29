@@ -36,6 +36,7 @@ interface SidebarProps {
   outline: PdfOutlineItem[];
   annotations: PdfAnnotation[];
   onSelectPage: (page: number) => void;
+  onReorderPages?: (fromPageOneBased: number, toPageOneBased: number) => void;
   onRotatePage: () => void;
   onSplitPages: () => void;
   onDeletePage: () => void;
@@ -90,6 +91,7 @@ export function Sidebar({
   outline,
   annotations,
   onSelectPage,
+  onReorderPages,
   onRotatePage,
   onSplitPages,
   onDeletePage,
@@ -230,13 +232,39 @@ export function Sidebar({
                 </p>
               ) : (
                 pageNumbers.map((pageNum) => (
-                  <PdfThumbnail
+                  <div
                     key={pageNum}
-                    pdfDoc={pdfDoc}
-                    pageNumber={pageNum}
-                    active={pageNum === currentPage}
-                    onSelect={onSelectPage}
-                  />
+                    draggable={Boolean(onReorderPages) && totalPages > 1}
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData("text/plain", String(pageNum));
+                      e.dataTransfer.effectAllowed = "move";
+                    }}
+                    onDragOver={(e) => {
+                      if (!onReorderPages || totalPages <= 1) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                    }}
+                    onDrop={(e) => {
+                      if (!onReorderPages) return;
+                      e.preventDefault();
+                      const from = Number.parseInt(
+                        e.dataTransfer.getData("text/plain"),
+                        10
+                      );
+                      if (!Number.isNaN(from) && from !== pageNum) {
+                        onReorderPages(from, pageNum);
+                      }
+                    }}
+                    className={onReorderPages && totalPages > 1 ? "cursor-grab active:cursor-grabbing" : ""}
+                    title={onReorderPages && totalPages > 1 ? "Arrastra para reordenar" : undefined}
+                  >
+                    <PdfThumbnail
+                      pdfDoc={pdfDoc}
+                      pageNumber={pageNum}
+                      active={pageNum === currentPage}
+                      onSelect={onSelectPage}
+                    />
+                  </div>
                 ))
               )}
             </div>
